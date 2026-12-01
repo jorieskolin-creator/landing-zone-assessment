@@ -15,6 +15,9 @@ import { estimateTokens, hashString, recordStageTrace } from './runTraceService'
 // @ts-expect-error Pure JS policy is also consumed by the serverless API.
 import { filterOperationalMetadata } from '../../lib/operationalLogPolicy.js';
 
+// @ts-expect-error Shared JavaScript policy is also consumed by the worker.
+import { PROVIDER_ATTEMPT_WINDOW_MS } from '../../lib/providerExecutionTiming.js';
+
 export interface NormalizedPrompt {
   userText: string;
   systemInstruction?: string;
@@ -30,7 +33,7 @@ export interface RunContext {
 }
 
 const REQUEST_TIMEOUT_MS = 595_000;
-const GATEWAY_DEADLINE_MS = 540_000;
+const GATEWAY_DEADLINE_MS = PROVIDER_ATTEMPT_WINDOW_MS;
 // The browser deadline starts at dispatch, while the provider deadline starts
 // only when a worker claims the attempt. Recovery must cover that queue offset.
 const RECOVERY_PROPAGATION_MS = 120_000;
@@ -381,13 +384,16 @@ export async function runStage(stage: StageId, prompt: NormalizedPrompt, ctx: Ru
   const contextPacketHash = hashString(rolePrompt.userText);
   const fallbackChain = chain.map(profile => profile.id);
   for (const profile of chain) {
+    const attemptPrompt = stage === 'forensic_audit' && profile.provider === 'google'
+      ? { ...rolePrompt, userText: rolePrompt.userText + '\n\nFor each assessed item use exactly one best exact quote. Keep evidence and reasoning to one short sentence each (120 characters per field). If an actual contradiction exists, state it in reasoning. Return all requested criteria and sub-criterion decisions.' }
+      : rolePrompt;
     try {
       // Each model attempt needs its own stage execution. The worker marks a
       // stage succeeded when the provider returns governed text, which is
       // before client-side semantic validation. Reusing that id on fallback
       // is rejected as INTERNAL_CALL_BINDING_MISMATCH (HTTP 409).
       const executionContext = { ...ctx, stageExecutionId: newInternalCallId() };
-      const result = await callModel(profile, rolePrompt, stage, executionContext);
+      const result = await callModel(profile, attemptPrompt, stage, executionContext);
       if (rolePrompt.validateOutput) {
         try {
           rolePrompt.validateOutput(result.text);
@@ -408,9 +414,9 @@ export async function runStage(stage: StageId, prompt: NormalizedPrompt, ctx: Ru
         model: profile.id,
         fallback_chain: fallbackChain,
         attempt_count: failures.length + 1,
-        prompt_hash: promptHash,
-        context_packet_hash: contextPacketHash,
-        input_char_count: inputChars,
+        prompt_hash: attemptPrompt === rolePrompt ? promptHash : hashString(`${stage}\n${role}\n${attemptPrompt.outputContract || 'unstructured'}\n${attemptPrompt.systemInstruction || ''}\n${attemptPrompt.userText}`),
+        context_packet_hash: attemptPrompt === rolePrompt ? contextPacketHash : hashString(attemptPrompt.userText),
+        input_char_count: (attemptPrompt.systemInstruction || '').length + attemptPrompt.userText.length,
         output_char_count: result.text.length,
         input_tokens: providerUsage.input_tokens,
         output_tokens: providerUsage.output_tokens,

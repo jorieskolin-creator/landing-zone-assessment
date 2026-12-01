@@ -430,4 +430,26 @@ await assert.rejects(
   /PROVIDER_NOT_CONFIGURED/,
 );
 
+for (const [cause, category] of [
+  ['UND_ERR_HEADERS_TIMEOUT', 'HEADERS_TIMEOUT'],
+  ['UND_ERR_BODY_TIMEOUT', 'BODY_TIMEOUT'],
+  ['UND_ERR_CONNECT_TIMEOUT', 'CONNECT_TIMEOUT'],
+]) {
+  const err = Object.assign(new Error('private upstream content'), { code: cause });
+  await assert.rejects(invokeProvider(packet, {
+    env: { XAI_API_KEY: 'test-key' },
+    fetchFn: async () => { throw new TypeError('fetch failed', { cause: err }); },
+  }), error => error.code === 'PROVIDER_TRANSPORT_FAILURE'
+    && error.transportCategory === category
+    && !error.message.includes('private upstream content'));
+}
+
+await assert.rejects(invokeProvider(packet, {
+  env: { XAI_API_KEY: 'test-key' },
+  timeoutMs: 1,
+  fetchFn: async (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }),
+}), error => error.transportCategory === 'PROVIDER_DEADLINE');
+
 console.log('provider invocation behavioral tests passed');
