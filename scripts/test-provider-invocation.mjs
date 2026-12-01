@@ -54,6 +54,7 @@ await assert.rejects(
       json: async () => ({
         error: {
           code: 'unsupported_parameter',
+          param: 'text.format.schema',
           message: 'raw provider response must never propagate',
         },
       }),
@@ -63,6 +64,7 @@ await assert.rejects(
     && error?.providerHttpStatus === 400
     && error?.providerErrorCode === 'unsupported_parameter'
     && error?.providerRequestId === 'req_safe-123'
+    && error?.providerErrorParameter === 'STRUCTURED_OUTPUT_SCHEMA'
     && !String(error?.message).includes('raw provider response'),
 );
 
@@ -73,11 +75,12 @@ await assert.rejects(
       ok: false,
       status: 429,
       headers: { get: () => 'invalid request id with spaces and source text' },
-      json: async () => ({ error: { code: 'invalid code with spaces', message: 'private response content' } }),
+      json: async () => ({ error: { code: 'invalid code with spaces', param: 'customer_source', message: 'private response content' } }),
     }),
   }),
   error => error?.code === 'UPSTREAM_HTTP_ERROR'
     && error?.providerHttpStatus === 429
+    && error?.providerErrorParameter === undefined
     && error?.providerErrorCode === undefined
     && error?.providerRequestId === undefined,
 );
@@ -390,6 +393,22 @@ for (const [stage, contractId] of [
   assert.equal(googleQuotes.maxItems, 1, `Gemini ${stage} must allow only one quote per item`);
   assert.equal(googleQuotes.items.properties.page_number, undefined);
   assert.deepEqual(Object.keys(googleQuotes.items.properties).sort(), [...googleQuotes.items.required].sort());
+
+  let openaiRequest;
+  await invokeProvider({ ...batchPacket, provider: 'openai', model: 'gpt-6.1-terra' }, {
+    env: { OPENAI_API_KEY: 'synthetic-key' },
+    fetchFn: async (_url, options) => {
+      openaiRequest = JSON.parse(options.body);
+      return { ok: true, json: async () => ({ status: 'completed', output_text: '{"items":[]}' }) };
+    },
+  });
+  const strictFormat = openaiRequest.text.format;
+  const openaiQuote = strictFormat.schema.properties.items.items.properties.evidence_quotes.items;
+  assert.equal(strictFormat.strict, true);
+  assert.deepEqual(openaiQuote.required, Object.keys(openaiQuote.properties));
+  assert.deepEqual(openaiQuote.properties.derived_evidence_id.type, ['string', 'null']);
+  assert.deepEqual(openaiQuote.properties.page_number.type, ['integer', 'null']);
+  assert.equal(openaiQuote.properties.source_id.type, 'string');
 
   const sharedQuotes = getOutputContract(contractId).schema.properties.items.items.properties.evidence_quotes;
   const xaiQuotes = structuredOutputForPacket({ ...batchPacket, provider: 'xai', model: 'grok-4.7' }).schema
