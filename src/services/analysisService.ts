@@ -8,7 +8,7 @@ import {
   STRATEGY_USER_PROMPT_FINDINGS
 } from "../constants";
 import { bracketFromValidation, explainBracket } from "./confidenceBracket";
-import { runPhase1Audit } from "../orchestrator";
+import { runPhase1Audit, type Phase1DomainResult } from "../orchestrator";
 import { tacticIdCaptureRx } from "../kernel/tacticIds";
 import { knowledgeBaseService, BATCH_DEFINITIONS, LZ_TACTICS_LOCAL, LZ_TACTIC_ACTIVITY_PLAYBOOK, LZ_TAXONOMY_REGISTRY, LZ_MATURITY_PAIR_REGISTRY, buildTacticIdTable, expectedPhase1IdsForStream, validTacticIdSet } from "../knowledge_base";
 import { DiagnosticResult, Phase1AuditLogs, Phase2Validation, AuditItem, EvidenceQuote, EvidenceCategory, EVIDENCE_CATEGORIES, PersonaId, PERSONA_IDS, DEFAULT_PERSONA_ID, filledPersonaSummaries, normalizePackPersonaSummaries, PipelineProgressStage, PipelineProgressUpdate, SourceRecord, DomainId } from "../types";
@@ -28,9 +28,9 @@ import {
 } from "./factCheckService";
 import { FactCheckClaim, FactCheckResult, FactCheckPassSnapshot } from "../types";
 import { StageId } from "../models";
-import { getModelRoutingConfig, runStage, serverLog } from "./modelRouter";
-import { createRun, failRun, getRun, readyRun, suspendRun } from "./runLifecycleService";
-import { saveCheckpoint, type CheckpointKind } from "./checkpointService";
+import { getModelRoutingConfig, runStage, serverLog, sha256Hex } from "./modelRouter";
+import { createRun, failRun, getRun, readyRun, resumeRun, suspendRun } from "./runLifecycleService";
+import { listCheckpoints, loadCheckpoint, loadLatestCheckpoint, saveCheckpoint, type CheckpointKind } from "./checkpointService";
 import {
   buildMissingRequiredTacticAppendix,
   buildTacticSelectionContext,
@@ -47,6 +47,7 @@ import { sanitizeBlockedStrategy, sanitizeEvidenceSummaryUncertainty, sanitizeSt
 import {
   buildDomainPackets,
   buildSourceRegistry,
+  expandDomainPacket,
   renderPseudonymousSourceContext,
   scanRegistryDlp,
   sourceRegistryRuntimeStatus
@@ -88,6 +89,7 @@ import { LANDING_ZONE_PACK } from "../domain-packs/loadLandingZonePack";
 import { OUTPUT_CONTRACT_IDS, withOneOutputRegeneration } from "../../lib/outputContracts.js";
 import {
   PipelineIntegrityError,
+  hashRoutedSourcePacket,
   validateEvidenceAcquisition,
   validateEvidenceContinuity,
   validateKnowledgeAcquisition,
@@ -295,6 +297,7 @@ export interface AnalyzeOptions {
   // auto-rules wouldn't fire. Use for high-stakes / board-level assessments.
   deepMode?: boolean;
   onRunStarted?: (runId: string) => void;
+  resumeRunId?: string;
   scope?: AssessmentScope | AssessmentScopeDraft;
   /** Optional workshop session notes. Never a scoring input. */
   workshopSession?: LzEngineWorkshopSession;
@@ -320,13 +323,18 @@ export const analyzeDocument = async (
   const modelRoutingMode = modelRouting.label;
   // This is deliberately the first content-processing action: PostgreSQL owns
   // the UUID and deadlines before source text is inspected or packetized.
-  const authoritativeRun = await createRun();
+  const previousAcquisition = options.resumeRunId
+    ? await loadLatestCheckpoint<{ integrity: { registry_hash: string; packet_manifest_hash: string } }>(options.resumeRunId, 'acquisition', 'accepted')
+    : null;
+  if (options.resumeRunId && !previousAcquisition) throw new Error('ACQUISITION_CHECKPOINT_UNAVAILABLE');
+  const authoritativeRun = options.resumeRunId ? await resumeRun(options.resumeRunId) : await createRun();
   const runId = authoritativeRun.run_id;
   options.onRunStarted?.(runId);
   let completionIntent = false;
   let deliveredResult: DiagnosticResult | undefined;
-  let hasRecoverableCheckpoint = false;
-  let checkpointParentHash: string | undefined;
+  let hasRecoverableCheckpoint = Boolean(previousAcquisition);
+  let checkpointParentHash = previousAcquisition?.metadata.payload_hash;
+  let phase1Uncertain = false;
   const checkpoint = async (kind: CheckpointKind, scope: string, payload: Record<string, unknown>): Promise<void> => {
     try {
       const saved = await saveCheckpoint(runId, kind, scope, payload, checkpointParentHash);
@@ -483,7 +491,7 @@ export const analyzeDocument = async (
         items: input.items,
         pass: input.pass,
         seenTerms: input.seenTerms,
-        ctx: { runId },
+        ctx: input.ctx,
       }) : undefined;
       const expanded = expandWeakEvidencePacket({
         registry: sourceRegistry,
@@ -532,12 +540,20 @@ export const analyzeDocument = async (
       registry_hash: evidenceIntegrity.registry_hash,
       packet_manifest_hash: evidenceIntegrity.packet_manifest_hash,
     });
-    await checkpoint('acquisition', 'accepted', {
-      source_registry_status: sourceRegistryStatus,
-      privacy_decision: privacy.decision,
-      integrity: evidenceIntegrity,
-      source_parse_warnings: sourceParseWarnings,
-    });
+    if (previousAcquisition) {
+      const previous = previousAcquisition.payload.integrity;
+      if (previous?.registry_hash !== evidenceIntegrity.registry_hash
+        || previous?.packet_manifest_hash !== evidenceIntegrity.packet_manifest_hash) {
+        throw new Error('RECOVERY_EVIDENCE_CHANGED');
+      }
+    } else {
+      await checkpoint('acquisition', 'accepted', {
+        source_registry_status: sourceRegistryStatus,
+        privacy_decision: privacy.decision,
+        integrity: evidenceIntegrity,
+        source_parse_warnings: sourceParseWarnings,
+      });
+    }
 
     if (privacy.decision.redaction_count > 0) {
       sourceParseWarnings.push(`Deterministic privacy controls redacted ${privacy.decision.redaction_count} prohibited contact, identifier, or financial-value occurrence(s) before packet assembly.`);
@@ -569,6 +585,57 @@ export const analyzeDocument = async (
       || referenceKbIndex.status.document_count === 0;
     emitProgress({ stage: 'knowledge', status: knowledgeWarnings ? 'completed_with_warnings' : 'completed' });
 
+    const { locked_at: _lockedAt, ...scopeInputs } = lockedScope;
+    const domainBinding = await sha256Hex(JSON.stringify([
+      'phase1_domain_checkpoint_v1', scopeInputs, knowledgeIntegrity, modelRouting,
+      Object.values(baselineEvidenceStagePackets).map(packet => [packet.domain_id, packet.integrity_hash, packet.text]),
+    ]));
+    const recovered = new Map<string, Phase1DomainResult>();
+    if (previousAcquisition) {
+      const saved = await listCheckpoints(runId);
+      await Promise.all(scopedBatchIds.map(async domain => {
+        const latest = saved.filter(item => item.kind === 'phase1' && item.scope === `domain:${domain}`)
+          .sort((a, b) => b.revision - a.revision)[0];
+        if (!latest || latest.parent_hash !== previousAcquisition.metadata.payload_hash) return;
+        try {
+          const { payload } = await loadCheckpoint<{ domain_checkpoint: {
+            binding: string; result_hash: string; packet_hash: string; result: Phase1DomainResult;
+          } }>(runId, latest.checkpoint_id);
+          const data = payload.domain_checkpoint;
+          if (!data || data.binding !== domainBinding || data.result.evidenceCheck.failed
+            || data.result.evidenceCheck.batch_id !== domain
+            || data.result.uncertainAttempt
+            || data.result_hash !== await sha256Hex(JSON.stringify(data.result))) return;
+          const restored = data.result.passes.reduce((packet, pass) =>
+            pass.selected_chunk_ids.length ? expandDomainPacket(sourceRegistry, packet, pass.selected_chunk_ids).packet : packet,
+          semanticPackets[domain]);
+          if (hashRoutedSourcePacket(restored) !== data.packet_hash) return;
+          semanticPackets[domain] = restored;
+          recovered.set(domain, data.result);
+          serverLog(runId, 'info', 'domain_checkpoint_reused', { batch: domain, revision: latest.revision });
+        } catch {
+          serverLog(runId, 'warn', 'checkpoint_load_failed', { kind: 'phase1', scope: `domain:${domain}`, error_code: 'CHECKPOINT_UNAVAILABLE' });
+        }
+      }));
+    }
+    const saveDomain = async (domain: string, result: Phase1DomainResult) => {
+      if (!checkpointParentHash || result.uncertainAttempt) return;
+      const scope = `domain:${domain}`;
+      try {
+        const saved = await saveCheckpoint(runId, 'phase1', scope, {
+          domain_checkpoint: {
+            binding: domainBinding,
+            result_hash: await sha256Hex(JSON.stringify(result)),
+            packet_hash: hashRoutedSourcePacket(semanticPackets[domain]),
+            result,
+          },
+        }, checkpointParentHash);
+        serverLog(runId, 'info', 'checkpoint_saved', { kind: 'phase1', scope, revision: saved.revision });
+      } catch {
+        serverLog(runId, 'warn', 'checkpoint_save_failed', { kind: 'phase1', scope, error_code: 'CHECKPOINT_UNAVAILABLE' });
+      }
+    };
+
     console.log(`[Landing Zone] [${runId}] Running Phase 1 Parallel Audit (${scopedBatchIds.length} in-scope batches)...`);
     emitProgress({ stage: 'analysis', status: 'in_progress', completed: 0, total: scopedBatchIds.length });
     emitProgress({ stage: 'evidence', status: 'in_progress', completed: 0, total: scopedBatchIds.length });
@@ -576,7 +643,11 @@ export const analyzeDocument = async (
     let aggregatedRawData = await runPhase1Audit(text, images, (completed, total, batchId) => {
       emitProgress({ stage: 'analysis', status: 'in_progress', completed, total, domain_id: batchId });
       emitProgress({ stage: 'evidence', status: 'in_progress', completed, total, domain_id: batchId });
-    }, { runId }, { packets: evidenceStagePackets, expandWeakEvidence }, scopedBatchIds);
+    }, { runId, onUncertainAttempt: () => { phase1Uncertain = true; } },
+    {
+      packets: evidenceStagePackets, expandWeakEvidence, recovered, saveDomain,
+      resetExpandedPacket: domain => { semanticPackets[domain] = sourcePackets[domain]; },
+    }, scopedBatchIds);
     if (aggregatedRawData.models_used.length > 0) {
       actuals.forensic_audit = aggregatedRawData.models_used.join(',');
     }
@@ -1922,7 +1993,11 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
     for (const stage of activeProgressStages) onProgress({ stage, status: 'failed' });
     clearStageTraces(runId);
     if (!completionIntent) {
-      if (hasRecoverableCheckpoint) await suspendRun(runId, errorCode).catch(() => undefined);
+      if (hasRecoverableCheckpoint) {
+        const recoveryCode = phase1Uncertain ? 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT'
+          : previousAcquisition && namedCode === 'RECOVERY_EVIDENCE_CHANGED' ? 'DOMAIN_ANALYSIS_FAILED' : errorCode;
+        await suspendRun(runId, recoveryCode).catch(() => undefined);
+      }
       else await failRun(runId, errorCode).catch(() => undefined);
     }
     else {

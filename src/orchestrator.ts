@@ -1,7 +1,7 @@
 
 import { generateBatchSystemInstruction, generateBatchUserPrompt, generateTargetedBatchUserPrompt } from './prompts';
 import { BATCH_DEFINITIONS, BATCH_IDS, expectedBatchOutputIdsFor, knowledgeBaseService } from './knowledge_base';
-import { runStage, serverLog, RunContext, StageExecutionError, StageExhaustedError } from './services/modelRouter';
+import { runStage, serverLog, RunContext, isUncertainProviderAttempt, StageExecutionError, StageExhaustedError } from './services/modelRouter';
 import { StageId } from './models';
 // @ts-expect-error Pure JS contracts are also consumed by the server-side worker.
 import { OUTPUT_CONTRACT_IDS, assertForensicBatchIds, forensicBucketsFromContract, forensicClientFailureCode, validateOutputContractText } from '../lib/outputContracts.js';
@@ -19,8 +19,12 @@ import {
 
 export interface Phase1SourcePackets {
   packets: Record<string, EvidenceLaneStagePacket>;
+  recovered?: ReadonlyMap<string, Phase1DomainResult>;
+  resetExpandedPacket?: (domain: string) => void;
+  saveDomain?: (domain: string, result: Phase1DomainResult) => Promise<void>;
   expandWeakEvidence?: (input: {
     batchId: string;
+    ctx: RunContext;
     items: EvidenceCheckItem[];
     pass: 1 | 2;
     seenTerms: Set<string>;
@@ -45,6 +49,19 @@ export interface Phase1Result {
   evidence_gap_analysis_models_used: string[];
   semantic_gap_retrieval: SemanticGapRetrievalTrace;
   meta?: Record<string, any>;
+}
+
+export interface Phase1DomainResult {
+  audit: BatchAuditResult;
+  evidenceCheck: EvidenceCheckResult;
+  passes: SemanticGapRetrievalTrace['passes'];
+  citations: NonNullable<SemanticGapRetrievalTrace['citation_recovery']>;
+  models: string[];
+  rescanModels: string[];
+  evidenceModels: string[];
+  adjudicationModels: string[];
+  gapModels: string[];
+  uncertainAttempt: boolean;
 }
 
 const runSingleBatch = async (
@@ -195,6 +212,7 @@ const runTargetedRescan = async (
       return await runSingleBatch(batchId, text, images, ctx, prompt, 'targeted_rescan', { maturity: maturityIds, antipattern: antipatternIds });
     } catch (error) {
       lastError = error;
+      if (isUncertainProviderAttempt(error)) break;
     }
   }
   throw lastError;
@@ -239,12 +257,42 @@ export const runPhase1Audit = async (
   const evidenceGapAnalysisModelsSeen = new Set<string>();
   const evidenceResults: EvidenceCheckResult[] = [];
 
+  const mergeDomain = (result: Phase1DomainResult) => {
+    Object.assign(aggregated.phase_1_audit_logs.maturity, result.audit.maturity);
+    Object.assign(aggregated.phase_1_audit_logs.antipattern, result.audit.antipattern);
+    evidenceResults.push(result.evidenceCheck);
+    aggregated.semantic_gap_retrieval.passes.push(...result.passes);
+    aggregated.semantic_gap_retrieval.citation_recovery!.push(...result.citations);
+    result.models.forEach(model => modelsSeen.add(model));
+    result.rescanModels.forEach(model => targetedRescanModelsSeen.add(model));
+    result.evidenceModels.forEach(model => evidenceModelsSeen.add(model));
+    result.adjudicationModels.forEach(model => evidenceAdjudicationModelsSeen.add(model));
+    result.gapModels.forEach(model => evidenceGapAnalysisModelsSeen.add(model));
+  };
+
   onProgress(0, totalBatches);
 
   const auditPromises = batches.map(async (batchId) => {
+    const recovered = sourcePackets?.recovered?.get(batchId);
+    if (recovered) {
+      mergeDomain(recovered);
+      onProgress(++completedCount, totalBatches, batchId);
+      return;
+    }
     const batchStarted = Date.now();
     let lastError: unknown = null;
+    let uncertainAttempt = false;
+    const batchContext = { ...ctx, onUncertainAttempt: () => {
+      uncertainAttempt = true;
+      ctx.onUncertainAttempt?.();
+    } };
     for (let attempt = 1; attempt <= 2; attempt++) {
+      const passes: Phase1DomainResult['passes'] = [];
+      const models = new Set<string>();
+      const rescanModels = new Set<string>();
+      const evidenceModels = new Set<string>();
+      const adjudicationModels = new Set<string>();
+      const gapModels = new Set<string>();
       try {
         const packetInput = packetForBatch(batchId, sourcePackets);
         serverLog(ctx.runId, packetInput.packet.coverage.weak ? 'warn' : 'info', 'source_packet_used', {
@@ -258,11 +306,11 @@ export const runPhase1Audit = async (
           evidence_stage_packet_hash: packetInput.packet.integrity_hash,
         });
 
-        let batchResult = await runSingleBatch(batchId, packetInput.text, packetInput.images, ctx);
+        let batchResult = await runSingleBatch(batchId, packetInput.text, packetInput.images, batchContext);
         if (!batchResult.maturity && !batchResult.antipattern) {
           throw new Error('Batch returned empty result (no maturity or antipattern keys).');
         }
-        if (batchResult.model_used) modelsSeen.add(batchResult.model_used);
+        if (batchResult.model_used) models.add(batchResult.model_used);
 
         const citationCheck = inspectBatchCitations(batchResult, packetInput.packet);
         batchResult = { ...citationCheck.batch, model_used: batchResult.model_used };
@@ -271,9 +319,9 @@ export const runPhase1Audit = async (
         const keyFor = (item: EvidenceCheckItem) => `${item.stream}.${item.id}`;
         const initialAdjudicationKeys = new Set(Object.entries(expectedBatchOutputIdsFor(batchId))
           .flatMap(([stream, ids]) => ids.map(id => `${stream}.${id}`)).filter(key => !unresolved.has(key)));
-        let evidenceCheck = await runEvidenceCheck(batchId, batchResult, packetInput.text, packetInput.images, ctx, initialAdjudicationKeys);
-        if (evidenceCheck.model_used) evidenceModelsSeen.add(evidenceCheck.model_used);
-        if (evidenceCheck.adjudication_model_used) evidenceAdjudicationModelsSeen.add(evidenceCheck.adjudication_model_used);
+        let evidenceCheck = await runEvidenceCheck(batchId, batchResult, packetInput.text, packetInput.images, batchContext, initialAdjudicationKeys);
+        if (evidenceCheck.model_used) evidenceModels.add(evidenceCheck.model_used);
+        if (evidenceCheck.adjudication_model_used) adjudicationModels.add(evidenceCheck.adjudication_model_used);
         const rescannedKeys = new Set<string>();
         const preRescanCounts = new Map<string, number>();
         const seenTerms = new Set<string>();
@@ -282,15 +330,15 @@ export const runPhase1Audit = async (
           const weak = new Set(evidenceItemsNeedingRescan(evidenceCheck).map(keyFor));
           const candidates = evidenceCheck.items.filter(item => weak.has(keyFor(item)) || unresolved.has(keyFor(item)));
           if (evidenceCheck.failed || candidates.length === 0 || !sourcePackets?.expandWeakEvidence) break;
-          const expansion = await sourcePackets.expandWeakEvidence({ batchId, items: candidates, pass, seenTerms, packet: currentPacket });
+          const expansion = await sourcePackets.expandWeakEvidence({ batchId, ctx: batchContext, items: candidates, pass, seenTerms, packet: currentPacket });
           const trace = expansion.trace;
-          if (trace.gap_analysis_model) evidenceGapAnalysisModelsSeen.add(trace.gap_analysis_model);
+          if (trace.gap_analysis_model) gapModels.add(trace.gap_analysis_model);
           const expanded = trace.selected_chunk_ids.length > 0;
           // Re-read an unchanged packet only for deterministically rejected citations,
           // never for general silence. This still consumes a regular rescan pass.
           const needsRescan = expanded ? candidates : candidates.filter(item => unresolved.has(keyFor(item)));
           const recordPass = (after: Record<string, EvidenceCheckItem['status']>, change: SemanticGapRetrievalPassTrace['verdict_change']) => {
-            aggregated.semantic_gap_retrieval.passes.push({ ...trace, evidence_status_after: after, verdict_change: change });
+            passes.push({ ...trace, evidence_status_after: after, verdict_change: change });
           };
           if (needsRescan.length === 0) {
             recordPass({ ...trace.evidence_status_before }, 'unchanged');
@@ -318,10 +366,10 @@ export const runPhase1Audit = async (
             new_chunks: trace.selected_chunk_ids.length,
           });
           try {
-            const rescanResult = await runTargetedRescan(batchId, currentPacket.text, currentPacket.images, ctx, needsRescan.map(item =>
+            const rescanResult = await runTargetedRescan(batchId, currentPacket.text, currentPacket.images, batchContext, needsRescan.map(item =>
               unresolved.has(keyFor(item)) ? { ...item, rationale: `Citation rejected (${rejected.get(keyFor(item))!.reason}). Recheck the criterion in the approved packet and cite exact chunks.` } : item));
             if (rescanResult.model_used) {
-              targetedRescanModelsSeen.add(rescanResult.model_used);
+              rescanModels.add(rescanResult.model_used);
               serverLog(ctx.runId, 'info', 'targeted_rescan_model_used', {
                 batch: batchId,
                 model: rescanResult.model_used,
@@ -331,10 +379,10 @@ export const runPhase1Audit = async (
             }
             const checkedPatch = inspectBatchCitations(rescanResult, currentPacket);
             const rescannedBatchResult = mergeBatchResult(batchResult, checkedPatch.batch);
-            const rescannedEvidenceCheck = await runEvidenceCheck(batchId, rescannedBatchResult, currentPacket.text, currentPacket.images, ctx,
+            const rescannedEvidenceCheck = await runEvidenceCheck(batchId, rescannedBatchResult, currentPacket.text, currentPacket.images, batchContext,
               new Set([...targetKeys].filter(key => !checkedPatch.rejected.has(key))));
-            if (rescannedEvidenceCheck.model_used) evidenceModelsSeen.add(rescannedEvidenceCheck.model_used);
-            if (rescannedEvidenceCheck.adjudication_model_used) evidenceAdjudicationModelsSeen.add(rescannedEvidenceCheck.adjudication_model_used);
+            if (rescannedEvidenceCheck.model_used) evidenceModels.add(rescannedEvidenceCheck.model_used);
+            if (rescannedEvidenceCheck.adjudication_model_used) adjudicationModels.add(rescannedEvidenceCheck.adjudication_model_used);
             if (rescannedEvidenceCheck.failed) {
               recordPass({ ...trace.evidence_status_before }, 'verification_unavailable');
               serverLog(ctx.runId, 'warn', 'targeted_rescan_verification_unavailable', {
@@ -400,7 +448,6 @@ export const runPhase1Audit = async (
             quote_supported: false, rescan_recommended: false,
             ...(item.stream === 'antipattern' ? { antipattern_absence_status: 'unknown_absent', coverage_reason: reason } : {}) };
         });
-        aggregated.semantic_gap_retrieval.citation_recovery!.push(...repairs, ...rejected.values());
 
         if (evidenceCheck.items.length > 0) {
           const evidenceFailure = evidenceCheck.failed;
@@ -419,10 +466,13 @@ export const runPhase1Audit = async (
             failure_reason: evidenceFailureReason,
           };
         }
-        evidenceResults.push(evidenceCheck);
-
-        if (batchResult.maturity) Object.assign(aggregated.phase_1_audit_logs.maturity, batchResult.maturity);
-        if (batchResult.antipattern) Object.assign(aggregated.phase_1_audit_logs.antipattern, batchResult.antipattern);
+        const completed: Phase1DomainResult = {
+          audit: batchResult, evidenceCheck, passes, citations: [...repairs, ...rejected.values()],
+          models: [...models], rescanModels: [...rescanModels], evidenceModels: [...evidenceModels],
+          adjudicationModels: [...adjudicationModels], gapModels: [...gapModels], uncertainAttempt,
+        };
+        if (!evidenceCheck.failed) await sourcePackets?.saveDomain?.(batchId, completed);
+        mergeDomain(completed);
         serverLog(ctx.runId, 'info', 'batch_complete', {
           batch: batchId,
           attempt,
@@ -444,11 +494,13 @@ export const runPhase1Audit = async (
           attempt,
           ...failure,
         });
+        if (uncertainAttempt || isUncertainProviderAttempt(error)) break;
+        if (attempt === 1) sourcePackets?.resetExpandedPacket?.(batchId);
       }
     }
     if (lastError) {
       const failure = batchFailureFields(lastError);
-      console.error(`[Landing Zone] [${ctx.runId}] Batch ${batchId} failed after retry. Marking as failed.`);
+      console.error(`[Landing Zone] [${ctx.runId}] Batch ${batchId} could not complete.`);
       aggregated.failed_batches.push(batchId);
       evidenceResults.push(unavailableEvidenceCheck(batchId, failure.error_code));
       serverLog(ctx.runId, 'error', 'batch_failed', { batch: batchId, ...failure });

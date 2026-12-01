@@ -8,6 +8,12 @@ const runId = '00000000-0000-4000-8000-000000000001';
 const originalFetch = globalThis.fetch;
 const checkpoints = [];
 const stages = [];
+const auditedDomains = [];
+let auditFailure;
+let runFailureCode;
+class SimulatedStageExecutionError extends Error {
+  constructor(code) { super(code); this.code = code; }
+}
 let verifierOffline = false;
 let recoveryMode;
 let fVerificationCalls = 0;
@@ -112,21 +118,29 @@ globalThis.fetch = async (url, init) => {
   if (url === '/api/kb-index') return response({}, 503);
   if (url === '/api/run') {
     const body = JSON.parse(init.body);
+    if (body.action === 'suspend') runFailureCode = body.failure_code;
     if (body.action === 'ready') {
       assert.ok(validShadowTelemetry(body.shadow_telemetry));
       assert.equal(checkpoints.some(item => item.kind === 'final_report'), true);
     }
     return response({ run_id: runId, state: body.action === 'ready' ? 'ready_for_delivery' : 'active', cleanup_status: null });
   }
+  if (url.startsWith('/api/checkpoint?')) {
+    const checkpointId = new URL(url, 'http://fixture').searchParams.get('checkpoint_id');
+    if (!checkpointId) return response({ checkpoints: checkpoints.map(item => item.metadata) });
+    const checkpoint = checkpoints.find(item => item.metadata.checkpoint_id === checkpointId);
+    return response({ metadata: checkpoint.metadata, payload: JSON.parse(checkpoint.content) });
+  }
   if (url === '/api/checkpoint') {
     const body = JSON.parse(init.body);
     const content = inspectOutput(JSON.stringify(body.payload), {
       packet_id: 'mock', packet_hash: 'mock', run_id: runId, stage: body.kind, provider: 'mock', model: 'mock',
     }).text;
-    checkpoints.push(body);
-    return response({ schema_version: 'checkpoint_v1', run_id: runId, kind: body.kind, scope: body.scope,
-      checkpoint_id: `checkpoint-${checkpoints.length}`, revision: 1, state: 'available',
-      payload_hash: sha256(content), char_count: content.length, parent_hash: body.parent_hash ?? null });
+    const metadata = { schema_version: 'checkpoint_v1', run_id: runId, kind: body.kind, scope: body.scope,
+      checkpoint_id: `checkpoint-${checkpoints.length + 1}`, revision: 1, state: 'available',
+      payload_hash: sha256(content), char_count: content.length, parent_hash: body.parent_hash ?? null };
+    checkpoints.push({ ...body, metadata, content });
+    return response(metadata);
   }
   throw new Error(`Unexpected HTTP request ${url}`);
 };
@@ -136,9 +150,19 @@ globalThis.lzSimulationRouting = {
     label: 'simulation-test', policy_version: 'test', roles: {}, routes: new Proxy({}, { get: () => [{ id: 'simulation-test' }] }),
   }),
   serverLog: async () => {},
-  runStage: async (stage, request) => {
+  sha256Hex: async text => sha256(text),
+  StageExecutionError: SimulatedStageExecutionError,
+  isUncertainProviderAttempt: error => error?.code === 'OUTCOME_UNKNOWN',
+  runStage: async (stage, request, context) => {
     stages.push(stage);
     const domain = domainFor(request.userText);
+    if (stage === 'forensic_audit') {
+      auditedDomains.push(domain);
+      if (auditFailure && domain === 'E') {
+        if (auditFailure === 'OUTCOME_UNKNOWN') context.onUncertainAttempt?.();
+        throw new SimulatedStageExecutionError(auditFailure);
+      }
+    }
     const renewed = recoveryMode && domain === 'F' && stage === 'evidence_check' && ++fVerificationCalls > 1;
     if (stage === 'evidence_check' && (verifierOffline || (renewed && recoveryMode === 'verifier-unavailable'))) {
       throw Object.assign(new Error('Verifier unavailable'), { code: 'OUTPUT_INSPECTION_REJECTED' });
@@ -163,8 +187,7 @@ const server = await createServer({
     enforce: 'pre',
     resolveId: id => /(?:^|\/)modelRouter(?:\.ts)?$/.test(id) ? virtualRouter : undefined,
     load: id => id === virtualRouter ? `
-      export const { getModelRoutingConfig, serverLog, runStage } = globalThis.lzSimulationRouting;
-      export class StageExecutionError extends Error {}
+      export const { getModelRoutingConfig, serverLog, runStage, sha256Hex, StageExecutionError, isUncertainProviderAttempt } = globalThis.lzSimulationRouting;
       export class StageExhaustedError extends Error {}
     ` : undefined,
   }],
@@ -192,7 +215,7 @@ try {
     assert.equal(result.evidence_check.failed, offline);
     assert.equal(stages.filter(stage => stage === 'forensic_audit').length, 8);
     assert.ok(stages.every(stage => ['forensic_audit', 'evidence_check'].includes(stage)));
-    const phase1 = checkpoints.find(item => item.kind === 'phase1').payload;
+    const phase1 = checkpoints.find(item => item.kind === 'phase1' && item.scope === 'accepted').payload;
     assert.equal(phase1.assessment_scope.pack_id, 'landing-zone');
     assert.ok(phase1.effective_evidence_integrity.packet_manifest_hash);
     assert.equal(result.phase_1_audit_logs.maturity.F5.assessment_status, 'not_assessed');
@@ -215,7 +238,7 @@ try {
     stages.length = 0;
     checkpoints.length = 0;
     const result = await analyzeDocument(sources, () => {}, { scope: demoAssessmentScopeDraft() });
-    const phase1 = checkpoints.find(item => item.kind === 'phase1').payload;
+    const phase1 = checkpoints.find(item => item.kind === 'phase1' && item.scope === 'accepted').payload;
     const trace = result.meta.run_trace.semantic_gap_retrieval;
     assert.deepEqual(trace.citation_recovery, phase1.semantic_gap_retrieval.citation_recovery);
     const [repair] = trace.citation_recovery;
@@ -244,6 +267,35 @@ try {
     assert.equal(result.quality_gate.fact_check.skipped_reason, 'EVIDENCE_DENSITY_BELOW_FLOOR');
   }
   console.log('Northstar citation recovery, conservative fallback and scoped waiver replay passed');
+  recoveryMode = undefined;
+  checkpoints.length = 0;
+  auditedDomains.length = 0;
+  auditFailure = 'UPSTREAM_HTTP_ERROR';
+  await assert.rejects(() => analyzeDocument(sources, () => {}, { scope: demoAssessmentScopeDraft() }),
+    error => error.code === 'DOMAIN_ANALYSIS_FAILED' && error.domains.join() === 'E');
+  assert.equal(runFailureCode, 'DOMAIN_ANALYSIS_FAILED');
+  assert.equal(checkpoints.filter(item => item.scope.startsWith('domain:')).length, 7);
+  assert.equal(auditedDomains.filter(domain => domain === 'E').length, 2);
+
+  const firstDomain = checkpoints.find(item => item.scope === 'domain:A');
+  firstDomain.content = JSON.stringify({ ...JSON.parse(firstDomain.content), domain_checkpoint: {
+    ...JSON.parse(firstDomain.content).domain_checkpoint, result_hash: 'mismatched',
+  } });
+  auditedDomains.length = 0;
+  auditFailure = undefined;
+  const resumed = await analyzeDocument(sources, () => {}, { scope: demoAssessmentScopeDraft(), resumeRunId: runId });
+  assert.deepEqual([...auditedDomains].sort(), ['A', 'E'], 'only the failed domain and invalid checkpoint run again');
+  assert.equal(resumed.phase_1_audit_logs.maturity.B2.count, 1, 'a reused domain keeps its verified finding');
+  assert.equal(resumed.quality_gate.decision, 'BLOCK', 'the evidence density gate still applies on recovery');
+
+  checkpoints.length = 0;
+  auditedDomains.length = 0;
+  auditFailure = 'OUTCOME_UNKNOWN';
+  await assert.rejects(() => analyzeDocument(sources, () => {}, { scope: demoAssessmentScopeDraft() }),
+    error => error.code === 'DOMAIN_ANALYSIS_FAILED' && error.domains.join() === 'E');
+  assert.deepEqual(auditedDomains.filter(domain => domain === 'E'), ['E'], 'ambiguous dispatch is never replayed');
+  assert.equal(runFailureCode, 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT');
+
 } finally {
   await server.close();
   globalThis.fetch = originalFetch;

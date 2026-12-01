@@ -26,7 +26,7 @@ const expectedBatchOutputIdsFor = (batchId) => ({
   antipattern: [1, 2, 3, 4, 5].map(index => \`AP-\${batchId}\${index}\`),
 });`)
   .replace(/import \{[\s\S]*?\} from '\.\.\/types';\n/, '')
-  .replace("import { runStage, RunContext, serverLog } from './modelRouter';", 'const runStage = () => {}; const serverLog = () => {};')
+  .replace("import { isUncertainProviderAttempt, runStage, RunContext, serverLog } from './modelRouter';", 'const runStage = () => {}; const serverLog = () => {}; const isUncertainProviderAttempt = () => false;')
   .replace("// @ts-expect-error Pure JS contracts are also consumed by the server-side worker.\nimport { OUTPUT_CONTRACT_IDS } from '../../lib/outputContracts.js';", "const OUTPUT_CONTRACT_IDS = { evidenceCheck: 'assessment_evidence_check_v1' };")
   .replace("from './evidenceSupport';", "from './evidenceSupport.mjs';")
   .replace(`import {

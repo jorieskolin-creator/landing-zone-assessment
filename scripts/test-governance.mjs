@@ -48,7 +48,7 @@ assert.throws(()=>authorizeDestination('forensic_audit','anthropic','claude-sonn
 const xaiRequest={...request,provider:'xai',model:'grok-4.6',destination:'xai:external_model',system_instruction:'Return JSON only',settings:{max_tokens:32768,reasoning_effort:'medium'}};
 assert.equal(approveRequest(xaiRequest).provider,'xai');
 assert.throws(()=>authorizeDestination('forensic_audit','xai','grok-4.6',{max_tokens:16384,reasoning_effort:'medium'}),/INVALID_MODEL_SETTINGS/);
-const googleRequest={...request,provider:'google',model:'gemini-4-carbon',destination:'google:external_model',system_instruction:'Return JSON only',settings:{max_tokens:32768,reasoning_effort:'medium'}};
+const googleRequest={...request,provider:'google',model:'gemini-4-carbon',destination:'google:external_model',system_instruction:'Return JSON only',settings:{max_tokens:32768,reasoning_effort:'low'}};
 assert.equal(approveRequest(googleRequest).provider,'google');
 assert.throws(()=>approveRequest({...request,stage:'fact_check',provider:'meta',model:'muse-spark-1.1',destination:'meta:external_model',settings:{max_tokens:16384,reasoning_effort:'medium'}}),/DESTINATION_NOT_AUTHORIZED/);
 assert.throws(()=>authorizeDestination('forensic_audit','google','gemini-4-carbon',{max_tokens:16384,reasoning_effort:'medium'}),/INVALID_MODEL_SETTINGS/);

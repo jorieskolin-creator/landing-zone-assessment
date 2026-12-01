@@ -1,12 +1,16 @@
 import type { AcquisitionQualityPersistence, ShadowTelemetryPersistence } from '../types';
 export type RunState = 'active'|'recovery_required'|'ready_for_delivery'|'completed'|'failed'|'deletion_requested'|'deleted'|'expired';
-export interface AuthoritativeRun { run_id:string; state:RunState; cleanup_status:null|'pending'|'in_progress'|'verified'|'retryable_failure'; absolute_deadline_at?:string; effective_expires_at?:string }
+export interface AuthoritativeRun { run_id:string; state:RunState; failure_code?:string|null; cleanup_status:null|'pending'|'in_progress'|'verified'|'retryable_failure'; absolute_deadline_at?:string; effective_expires_at?:string }
 const states=new Set<RunState>(['active','recovery_required','ready_for_delivery','completed','failed','deletion_requested','deleted','expired']);
 const cleanups=new Set([null,'pending','in_progress','verified','retryable_failure']);
 const errorCodes=new Set(['INVALID_REQUEST','RUN_NOT_FOUND','RUN_INACTIVE','INVALID_RUN_TRANSITION','DEPENDENCY_UNAVAILABLE','SCHEMA_INCOMPATIBLE','VERCEL_GOVERNED_DISPATCH_UNSUPPORTED']);
 export function assessmentRunErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
   switch (message) {
+    case 'RECOVERY_EVIDENCE_CHANGED':
+      return 'Recovery needs the original files and scope. Restore them to retry the interrupted domains, or reset the session to start a new assessment.';
+    case 'ACQUISITION_CHECKPOINT_UNAVAILABLE':
+      return 'The acquisition checkpoint is unavailable. Reset the session to start a new assessment.';
     case 'SCHEMA_INCOMPATIBLE':
       return 'The assessment server and PostgreSQL schema are incompatible. Verify that the required database migration was applied, then restart the service.';
     case 'DEPENDENCY_UNAVAILABLE':

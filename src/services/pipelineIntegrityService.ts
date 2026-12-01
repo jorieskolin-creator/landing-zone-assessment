@@ -46,7 +46,7 @@ export class PipelineIntegrityError extends Error {
     }
     if (code === 'DOMAIN_ANALYSIS_FAILED') {
       const label = domains.length > 0 ? ` for domain${domains.length === 1 ? '' : 's'} ${domains.join(', ')}` : '';
-      return `Material analysis was interrupted${label} after safe retries. No assessment was finalized from incomplete analysis. Start a new analysis.`;
+      return `Material analysis was interrupted${label}. No assessment was finalized. If recovery is available, run analysis again with the original files and scope.`;
     }
     if (code === 'ANALYSIS_OUTPUT_INCOMPLETE') {
       return 'Material analysis returned incomplete or truncated information. No assessment was finalized. Start a new analysis.';

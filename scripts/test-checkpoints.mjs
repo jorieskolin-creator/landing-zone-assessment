@@ -33,6 +33,15 @@ assert.equal(res.statusCode, 201);
 res = await invoke(handler, { method: 'GET', query: { run_id: RUN, checkpoint_id: CHECKPOINT } });
 assert.equal(res.body.payload.assessment_scope.pack_id, 'landing-zone');
 assert.deepEqual(res.body.payload.semantic_gap_retrieval, { passes: [] });
+const domainResult = { evidenceCheck: { batch_id: 'A', failed: false }, uncertainAttempt: false };
+const domainCheckpointPayload = { domain_checkpoint: {
+  binding: 'b'.repeat(64), result_hash: sha256(JSON.stringify(domainResult)), packet_hash: 'fnv1a_12345678', result: domainResult,
+} };
+const domainBody = { run_id: RUN, kind: 'phase1', scope: 'domain:A', payload: domainCheckpointPayload };
+res = await invoke(handler, { method: 'POST', body: domainBody });
+assert.equal(res.statusCode, 201);
+res = await invoke(handler, { method: 'POST', body: { ...domainBody, scope: 'domain:B' } });
+assert.equal(res.statusCode, 400, 'checkpoint domain and evidence-check domain must agree');
 const validPhase2Payload={phase_2_validation:{metrics:{adjusted_maturity:50},resolution_maturity:{schema_version:'resolution_based_maturity_model_v1',mode:'ACTIVE'},assessment_sufficiency:{decision:'PASS'}}};
 res=await invoke(handler,{method:'POST',body:{run_id:RUN,kind:'phase2',scope:'accepted',payload:validPhase2Payload}});assert.equal(res.statusCode,201,'the governed Phase 2 checkpoint must accept the active maturity model nested in authoritative validation');
 for(const body of [{run_id:RUN,kind:'phase1',scope:'cost',payload:validPhase1Payload,extra:true},{run_id:RUN,kind:'unknown',scope:'cost',payload:{}},{run_id:RUN,kind:'phase1',scope:'bad scope',payload:validPhase1Payload},{run_id:RUN,kind:'phase1',scope:'cost',payload:[]},{run_id:RUN,kind:'phase1',scope:'cost',payload:{raw_source:'must not persist'}}]){res=await invoke(handler,{method:'POST',body});assert.equal(res.statusCode,400);}

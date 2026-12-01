@@ -30,6 +30,7 @@ export interface NormalizedPrompt {
 export interface RunContext {
   runId: string;
   stageExecutionId?: string;
+  onUncertainAttempt?: () => void;
 }
 
 const REQUEST_TIMEOUT_MS = 595_000;
@@ -40,6 +41,10 @@ const RECOVERY_PROPAGATION_MS = 120_000;
 const INTERNAL_RESULT_POLL_INTERVAL_MS = 2_000;
 const INTERNAL_RESULT_MISSING_GRACE_MS = 10_000;
 export class StageExecutionError extends Error { constructor(public code:string,public fallbackAllowed=false){super(code);} }
+
+export const isUncertainProviderAttempt = (error: unknown): boolean =>
+  error instanceof StageExecutionError
+  && ['OUTCOME_UNKNOWN', 'DEPENDENCY_UNCERTAINTY', 'RESULT_UNAVAILABLE', 'INVALID_GOVERNED_OUTPUT', 'EXPIRED'].includes(error.code);
 
 export const preferredStageFailureCode = (failedCodes: string[]): string => {
   const codes = failedCodes.map(code => String(code || '').trim().toUpperCase()).filter(Boolean);
@@ -147,7 +152,7 @@ async function governedCall(profile: ModelProfile, prompt: NormalizedPrompt, sta
   return postWithTimeout(`/api/${profile.provider}-generate`, body, packet);
 }
 
-const sha256Hex = async (text: string): Promise<string> => {
+export const sha256Hex = async (text: string): Promise<string> => {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 };
@@ -180,6 +185,7 @@ interface InternalResultRecoveryOptions {
   recoveryPropagationMs?: number;
   pollIntervalMs?: number;
   missingGraceMs?: number;
+  unknownGraceMs?: number;
 }
 
 export async function pollInternalResult(body: any, approval: any, cause: unknown, dispatchStarted: number, options: InternalResultRecoveryOptions = {}): Promise<{ text: string; usage?: any } | null> {
@@ -201,19 +207,23 @@ export async function pollInternalResult(body: any, approval: any, cause: unknow
     ? 'request_timeout'
     : 'model_request_failed';
   let firstMissingAt: number | null = null;
+  let firstUnknownAt: number | null = cause instanceof StageExecutionError && cause.code === 'OUTCOME_UNKNOWN' ? started : null;
+  const unknownGraceMs = options.unknownGraceMs ?? 15_000;
   let lastAttemptStatus = 'unknown';
   const recoveryDeadline = Math.max(
     dispatchStarted + gatewayDeadlineMs + recoveryPropagationMs,
     started + recoveryPropagationMs
   );
-  while (now() < recoveryDeadline) {
+  while (now() < recoveryDeadline && (firstUnknownAt === null || now() - firstUnknownAt < unknownGraceMs)) {
     try {
       const res = await fetchFn('/api/model-result', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ internalCallId }),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(5_000, recoveryDeadline - now(),
+          firstUnknownAt === null ? Infinity : firstUnknownAt + unknownGraceMs - now()))),
       });
-      if (res.status === 404) {
+      if (res.status === 404 && firstUnknownAt === null && lastAttemptStatus === 'unknown') {
         if (firstMissingAt === null) firstMissingAt = now();
         if (now() - firstMissingAt > missingGraceMs) {
           throw new StageExecutionError('NO_ATTEMPT_RESERVED', true);
@@ -233,26 +243,33 @@ export async function pollInternalResult(body: any, approval: any, cause: unknow
         continue;
       }
       if (data?.status === 'done') {
+        const output = data.output;
+        if (!await validOutput(output, body, approval)) throw new StageExecutionError('INVALID_GOVERNED_OUTPUT');
         await logFn(body.run_id, 'info', 'internal_result_recovered', {
           stage,
           model,
           internal_call_id: internalCallId,
           duration_ms: now() - started,
-          response_chars: typeof data.text === 'string' ? data.text.length : 0,
+          response_chars: output.text.length,
         });
-        const output = data.output;
-        if (!await validOutput(output, body, approval)) return null;
         return { text: output.text, usage: data.usage };
       }
       if (data?.status === 'fallback_allowed') throw new StageExecutionError(typeof data.outcome_code === 'string' ? data.outcome_code : 'FALLBACK_ALLOWED',true);
       if (data?.status === 'cancelled') throw new StageExecutionError(typeof data.outcome_code === 'string' ? data.outcome_code : 'CANCELLED');
-      if (['outcome_unknown','expired','result_unavailable'].includes(data?.status)) throw new StageExecutionError(String(data.status).toUpperCase());
+      if (data?.status === 'outcome_unknown') {
+        firstUnknownAt ??= now();
+        if (now() - firstUnknownAt >= unknownGraceMs) throw new StageExecutionError('OUTCOME_UNKNOWN');
+        await sleepFn(pollIntervalMs);
+        continue;
+      }
+      if (['expired','result_unavailable'].includes(data?.status)) throw new StageExecutionError(String(data.status).toUpperCase());
     } catch (err: any) {
       if (err instanceof StageExecutionError) throw err;
       await sleepFn(pollIntervalMs);
     }
   }
 
+  if (firstUnknownAt !== null) throw new StageExecutionError('OUTCOME_UNKNOWN');
   await logFn(body.run_id, 'warn', 'internal_result_timeout', {
     stage,
     model,
@@ -330,7 +347,7 @@ async function postWithTimeout(url: string, body: any, approval: any): Promise<{
       }
     }
 
-    if (streamError) throw new StageExecutionError(streamError,['FALLBACK_ALLOWED','INVALID_OUTPUT_CONTRACT','UPSTREAM_HTTP_ERROR','INCOMPLETE_RESPONSE','OUTPUT_INSPECTION_REJECTED','PROVIDER_NOT_CONFIGURED'].includes(streamError));
+    if (streamError) throw new StageExecutionError(streamError,['FALLBACK_ALLOWED','INVALID_OUTPUT_CONTRACT','UPSTREAM_HTTP_ERROR','INCOMPLETE_RESPONSE','OUTPUT_INSPECTION_REJECTED','PROVIDER_NOT_CONFIGURED','QUEUE_WAIT_EXCEEDED'].includes(streamError));
     if (finalText === null) {
       throw new Error(`${url} → stream ended without 'done' frame`);
     }
@@ -339,7 +356,7 @@ async function postWithTimeout(url: string, body: any, approval: any): Promise<{
     if (err instanceof StageExecutionError && err.fallbackAllowed) throw err;
     const recovered = await pollInternalResult(body, approval, err, dispatchStarted);
     if (recovered) return recovered;
-    if(err instanceof StageExecutionError)throw err;
+    if (err instanceof StageExecutionError && (isUncertainProviderAttempt(err) || err.code === 'RUN_INACTIVE')) throw err;
     throw new StageExecutionError('DEPENDENCY_UNCERTAINTY');
   } finally {
     clearTimeout(timer);
@@ -407,6 +424,7 @@ export async function runStage(stage: StageId, prompt: NormalizedPrompt, ctx: Ru
         }
       }
       const providerUsage = tokenUsageFromProvider(result.usage);
+      const attemptInputChars = (attemptPrompt.systemInstruction || '').length + attemptPrompt.userText.length;
       recordStageTrace(ctx.runId, {
         stage_id: stage,
         ai_role: role,
@@ -416,12 +434,12 @@ export async function runStage(stage: StageId, prompt: NormalizedPrompt, ctx: Ru
         attempt_count: failures.length + 1,
         prompt_hash: attemptPrompt === rolePrompt ? promptHash : hashString(`${stage}\n${role}\n${attemptPrompt.outputContract || 'unstructured'}\n${attemptPrompt.systemInstruction || ''}\n${attemptPrompt.userText}`),
         context_packet_hash: attemptPrompt === rolePrompt ? contextPacketHash : hashString(attemptPrompt.userText),
-        input_char_count: (attemptPrompt.systemInstruction || '').length + attemptPrompt.userText.length,
+        input_char_count: attemptInputChars,
         output_char_count: result.text.length,
         input_tokens: providerUsage.input_tokens,
         output_tokens: providerUsage.output_tokens,
         reasoning_tokens: providerUsage.reasoning_tokens,
-        input_token_estimate: estimateTokens(inputChars),
+        input_token_estimate: estimateTokens(attemptInputChars),
         output_token_estimate: estimateTokens(result.text.length),
         duration_ms: Date.now() - stageStarted,
         status: 'ok',
@@ -441,6 +459,7 @@ export async function runStage(stage: StageId, prompt: NormalizedPrompt, ctx: Ru
       }
       return { text: result.text, modelUsed: profile, attempts: failures };
     } catch (err: any) {
+      if (isUncertainProviderAttempt(err)) ctx.onUncertainAttempt?.();
       if(err instanceof StageExecutionError&&!err.fallbackAllowed)throw err;
       const errorCode = err instanceof DOMException && err.name === 'AbortError'
         ? 'request_timeout'

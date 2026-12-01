@@ -243,6 +243,13 @@ const assessedForensic = {
   } : item),
 };
 assert.deepEqual(validateOutputContractText(OUTPUT_CONTRACT_IDS.forensicAudit, JSON.stringify(assessedForensic)), assessedForensic);
+const nullableOpenAiFinding = structuredClone(assessedForensic);
+Object.assign(nullableOpenAiFinding.items[0].evidence_quotes[0], {
+  derived_evidence_id: null, page_id: null, page_number: null, sheet_name: null, row_number: null,
+});
+assert.deepEqual(validateOutputContractText(OUTPUT_CONTRACT_IDS.forensicAudit, JSON.stringify(nullableOpenAiFinding)), assessedForensic);
+nullableOpenAiFinding.items[0].evidence_quotes[0].chunk_id = null;
+assert.throws(() => validateOutputContractText(OUTPUT_CONTRACT_IDS.forensicAudit, JSON.stringify(nullableOpenAiFinding)), /INVALID_OUTPUT_CONTRACT/);
 const multiChunkFinding = structuredClone(assessedForensic);
 multiChunkFinding.items[0].evidence_quotes.push({ ...assessedQuote, chunk_id: 'src-001-c002' });
 assert.deepEqual(validateOutputContractText(OUTPUT_CONTRACT_IDS.forensicAudit, JSON.stringify(multiChunkFinding)), multiChunkFinding);

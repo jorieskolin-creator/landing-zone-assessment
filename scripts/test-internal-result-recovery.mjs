@@ -7,15 +7,32 @@ import { join } from 'node:path';
 
 const dir=await mkdtemp(join(tmpdir(),'finops-result-recovery-'));const outfile=join(dir,'router.mjs');
 await build({entryPoints:[new URL('../src/services/modelRouter.ts',import.meta.url).pathname],bundle:true,platform:'node',format:'esm',outfile,logLevel:'silent'});
-const {callModel,pollInternalResult,StageExecutionError}=await import(`file://${outfile}`);
+const {callModel,pollInternalResult,StageExecutionError,isUncertainProviderAttempt}=await import(`file://${outfile}`);
 const body={internal_pipeline_call:true,internal_call_id:'00000000-0000-4000-8000-000000000001',run_id:'run',stage:'forensic_audit',packet_id:'packet',packet_hash:'hash'};
 const approval={provider:'openai',model:'model',packet_id:'packet',packet_hash:'hash'};
 const outputText='safe';const output={schema_version:'governed_output_v1',policy_version:'llm_egress_policy_v1',inspection_status:'passed',inspection_method:'deterministic_pattern_screen_and_contact_redaction_v1',run_id:'run',stage:'forensic_audit',provider:'openai',model:'model',source_packet_id:'packet',source_packet_hash:'hash',text:outputText,char_count:outputText.length,output_hash:crypto.createHash('sha256').update(outputText).digest('hex')};
 const response=status=>({status:200,ok:true,json:async()=>status==='done'?{status,output,usage:{output_tokens:1}}:{status}});
-const options=statuses=>{let now=1_000,index=0,calls=0;return{value:{fetchFn:async()=>{calls++;return response(statuses[Math.min(index++,statuses.length-1)]);},sleepFn:async ms=>{now+=ms;},now:()=>now,logFn:async()=>{},gatewayDeadlineMs:0,recoveryPropagationMs:20,pollIntervalMs:5,missingGraceMs:5},calls:()=>calls};};
+const options=statuses=>{let now=1_000,index=0,calls=0;return{value:{fetchFn:async()=>{calls++;return response(statuses[Math.min(index++,statuses.length-1)]);},sleepFn:async ms=>{now+=ms;},now:()=>now,logFn:async()=>{},gatewayDeadlineMs:0,recoveryPropagationMs:20,pollIntervalMs:5,missingGraceMs:5,unknownGraceMs:10},calls:()=>calls};};
 
 {const o=options(['running','running','running','done']);const recovered=await pollInternalResult(body,approval,new DOMException('timeout','AbortError'),1_000,o.value);assert.equal(recovered.text,'safe');assert.equal(o.calls(),4,'running work must remain recoverable beyond the former short propagation window');}
-for(const [status,fallbackAllowed] of [['outcome_unknown',false],['fallback_allowed',true]]){const o=options([status]);await assert.rejects(()=>pollInternalResult(body,approval,new Error('stream'),1_000,o.value),error=>error instanceof StageExecutionError&&error.code===status.toUpperCase()&&error.fallbackAllowed===fallbackAllowed);assert.equal(o.calls(),1);}
+for(const [status,fallbackAllowed] of [['outcome_unknown',false],['fallback_allowed',true]]){const o=options([status]);await assert.rejects(()=>pollInternalResult(body,approval,new Error('stream'),1_000,o.value),error=>error instanceof StageExecutionError&&error.code===status.toUpperCase()&&error.fallbackAllowed===fallbackAllowed);assert.equal(o.calls(),status==='outcome_unknown'?2:1);}
+{
+  const o = options(['outcome_unknown', 'done']);
+  const recovered = await pollInternalResult(body, approval, new StageExecutionError('OUTCOME_UNKNOWN'), 1_000, o.value);
+  assert.equal(recovered.text, 'safe', 'polling recovers only the original bound call');
+  assert.equal(o.calls(), 2);
+}
+{
+  const o = options(['outcome_unknown']);
+  const fetchFn = async () => ({ status: 404, ok: false });
+  await assert.rejects(() => pollInternalResult(body, approval, new StageExecutionError('OUTCOME_UNKNOWN'), 1_000,
+    { ...o.value, fetchFn }), error => isUncertainProviderAttempt(error) && !error.fallbackAllowed);
+}
+{
+  const o = options(['done']);
+  await assert.rejects(() => pollInternalResult(body, { ...approval, packet_hash: 'another-packet' }, null, 1_000, o.value),
+    error => isUncertainProviderAttempt(error) && error.code === 'INVALID_GOVERNED_OUTPUT');
+}
 {const o=options(['running']);const result=await pollInternalResult(body,approval,new DOMException('timeout','AbortError'),1_000,o.value);assert.equal(result,null);assert.ok(o.calls()>=4);}
 {
   let now=1_000;
