@@ -172,6 +172,32 @@ try {
   assert.equal(await repository.authorizeAttempt(stoppedAttempt.attempt_id, stoppedOwner, stoppedLease.lease_token), null);
   assert.equal((await lifecycle.transition(stoppedRun.run_id, 'failed', 'INTEGRATION_TEST')).cleanup_status, 'verified');
 
+  // Legacy runs used the general failure code even when a provider send was ambiguous.
+  const interruptedRun = await repository.createRun();
+  const interruptedPacket = makePacket(interruptedRun);
+  await persistPacket(interruptedRun, interruptedPacket);
+  const interruptedAttempt = await repository.claimPacketAndReserve({
+    ...binding, packetId: interruptedPacket.packet_id, packetHash: interruptedPacket.packet_hash,
+    runId: interruptedRun.run_id, internalCallId: crypto.randomUUID(),
+  });
+  const interruptedOwner = crypto.randomUUID();
+  const interruptedLease = await repository.claimAttempt(interruptedAttempt.attempt_id, interruptedOwner, 60);
+  await repository.transitionAttempt(interruptedAttempt.attempt_id, 'queued', 'dispatch_intent');
+  await repository.authorizeAttempt(interruptedAttempt.attempt_id, interruptedOwner, interruptedLease.lease_token);
+  await repository.transitionAttempt(interruptedAttempt.attempt_id, 'send_authorized', 'outcome_unknown', {
+    outcomeCode: 'OUTCOME_UNKNOWN',
+  });
+  await repository.markRunRecoverable(interruptedRun.run_id, 'DOMAIN_ANALYSIS_FAILED');
+  await assert.rejects(() => repository.resumeRun(interruptedRun.run_id), { code: 'INVALID_RUN_TRANSITION' });
+
+  const freshRun = await repository.createRun();
+  assert.notEqual(freshRun.run_id, interruptedRun.run_id);
+  assert.equal(freshRun.state, 'active');
+  assert.equal((await repository.getRun(interruptedRun.run_id)).state, 'recovery_required');
+  assert.equal((await repository.getAttempt(interruptedAttempt.attempt_id)).state, 'outcome_unknown');
+  await lifecycle.transition(freshRun.run_id, 'deletion_requested');
+  await lifecycle.transition(interruptedRun.run_id, 'deletion_requested');
+
   console.log('infrastructure integration tests passed');
 } finally {
   await infrastructure.close();

@@ -13,6 +13,32 @@ class Repo{constructor(){this.run={run_id:'r',state:'active',cleanup_status:null
 assert.doesNotMatch(JSON.stringify(evidence),/source|prompt|output|payload/i);
 const clientSource=await readFile(new URL('../src/services/runLifecycleService.ts',import.meta.url),'utf8');const clientDir=await mkdtemp(join(tmpdir(),'finops-run-lifecycle-'));const clientPath=join(clientDir,'runLifecycleService.mjs');await writeFile(clientPath,ts.transpileModule(clientSource,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2020,importsNotUsedAsValues:ts.ImportsNotUsedAsValues.Remove}}).outputText);const client=await import(`file://${clientPath}`);const originalFetch=globalThis.fetch;let fetchCount=0;globalThis.fetch=async()=>{fetchCount++;return{ok:false,json:async()=>({error:'INVALID_RUN_TRANSITION'})};};await assert.rejects(()=>client.completeRun('r',{},{}),/INVALID_RUN_TRANSITION/);assert.equal(fetchCount,1,'definitive snapshot conflicts must not be masked by GET reconciliation');globalThis.fetch=originalFetch;
 {let posts=0,gets=0;globalThis.fetch=async(_url,init={})=>{if(init.method==='GET'){gets++;return{ok:true,json:async()=>({run_id:'r',state:'completed',cleanup_status:'verified'})};}posts++;return{ok:false,json:async()=>({error:'DEPENDENCY_UNAVAILABLE'})};};await assert.rejects(()=>client.completeRun('r',{},{}),/DEPENDENCY_UNAVAILABLE/);assert.equal(posts,5,'a completed status without payload identity must not short-circuit POST retries');assert.equal(gets,5);}
+const savedRun = { run_id: 'prior-run', state: 'recovery_required', cleanup_status: null };
+const now = Date.parse('2026-12-01T10:00:00Z');
+assert.equal(client.isRunExpired(savedRun, now), false);
+assert.equal(client.isRunExpired({ ...savedRun, effective_expires_at: '2026-12-01T09:59:59Z' }, now), true);
+assert.equal(client.isRunExpired({ ...savedRun, absolute_deadline_at: '2026-12-01T10:00:00Z' }, now), true);
+assert.equal(client.isRunExpired({ ...savedRun, state: 'expired' }, now), true);
+
+const actions = [];
+globalThis.fetch = async (_url, init) => {
+  const request = JSON.parse(init.body);
+  actions.push(request.action);
+  if (request.action === 'resume') {
+    assert.equal(request.run_id, savedRun.run_id);
+    return new Response(JSON.stringify({ error: 'INVALID_RUN_TRANSITION' }), { status: 409 });
+  }
+  return new Response(JSON.stringify({ ...savedRun, run_id: 'new-run', state: 'active' }), { status: 201 });
+};
+await assert.rejects(() => client.resumeRun(savedRun.run_id), error => {
+  assert.ok(error instanceof client.AnalysisRecoveryUnavailableError);
+  assert.equal(error.runId, savedRun.run_id);
+  assert.match(client.assessmentRunErrorMessage(error), /start a new assessment/i);
+  return true;
+});
+assert.deepEqual(actions, ['resume']);
+assert.equal((await client.createRun()).run_id, 'new-run');
+assert.deepEqual(actions, ['resume', 'create']);
 globalThis.fetch = async () => ({ ok: false, json: async () => ({ error: 'SCHEMA_INCOMPATIBLE' }) });
 await assert.rejects(() => client.createRun(), error => {
   assert.equal(error.message, 'SCHEMA_INCOMPATIBLE');
