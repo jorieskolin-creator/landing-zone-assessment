@@ -11,6 +11,8 @@ const stages = [];
 const auditedDomains = [];
 let auditFailure;
 let runFailureCode;
+let refuseResume = false;
+const runActions = [];
 class SimulatedStageExecutionError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
@@ -118,6 +120,8 @@ globalThis.fetch = async (url, init) => {
   if (url === '/api/kb-index') return response({}, 503);
   if (url === '/api/run') {
     const body = JSON.parse(init.body);
+    runActions.push(body.action);
+    if (body.action === 'resume' && refuseResume) return response({ error: 'INVALID_RUN_TRANSITION' }, 409);
     if (body.action === 'suspend') runFailureCode = body.failure_code;
     if (body.action === 'ready') {
       assert.ok(validShadowTelemetry(body.shadow_telemetry));
@@ -276,6 +280,15 @@ try {
   assert.equal(runFailureCode, 'DOMAIN_ANALYSIS_FAILED');
   assert.equal(checkpoints.filter(item => item.scope.startsWith('domain:')).length, 7);
   assert.equal(auditedDomains.filter(domain => domain === 'E').length, 2);
+
+  refuseResume = true;
+  runActions.length = 0;
+  auditedDomains.length = 0;
+  await assert.rejects(() => analyzeDocument(sources, () => {}, { scope: demoAssessmentScopeDraft(), resumeRunId: runId }),
+    error => error.name === 'AnalysisRecoveryUnavailableError' && error.runId === runId);
+  assert.deepEqual(runActions, ['resume']);
+  assert.deepEqual(auditedDomains, [], 'a rejected resume cannot dispatch provider work');
+  refuseResume = false;
 
   const firstDomain = checkpoints.find(item => item.scope === 'domain:A');
   firstDomain.content = JSON.stringify({ ...JSON.parse(firstDomain.content), domain_checkpoint: {

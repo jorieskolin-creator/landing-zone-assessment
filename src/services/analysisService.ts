@@ -29,7 +29,7 @@ import {
 import { FactCheckClaim, FactCheckResult, FactCheckPassSnapshot } from "../types";
 import { StageId } from "../models";
 import { getModelRoutingConfig, runStage, serverLog, sha256Hex } from "./modelRouter";
-import { createRun, failRun, getRun, readyRun, resumeRun, suspendRun } from "./runLifecycleService";
+import { AnalysisRecoveryUnavailableError, createRun, failRun, getRun, readyRun, resumeRun, suspendRun } from "./runLifecycleService";
 import { listCheckpoints, loadCheckpoint, loadLatestCheckpoint, saveCheckpoint, type CheckpointKind } from "./checkpointService";
 import {
   buildMissingRequiredTacticAppendix,
@@ -326,7 +326,9 @@ export const analyzeDocument = async (
   const previousAcquisition = options.resumeRunId
     ? await loadLatestCheckpoint<{ integrity: { registry_hash: string; packet_manifest_hash: string } }>(options.resumeRunId, 'acquisition', 'accepted')
     : null;
-  if (options.resumeRunId && !previousAcquisition) throw new Error('ACQUISITION_CHECKPOINT_UNAVAILABLE');
+  if (options.resumeRunId && !previousAcquisition) {
+    throw new AnalysisRecoveryUnavailableError(options.resumeRunId, 'The previous assessment checkpoint is unavailable. You can start a new assessment with the current evidence and scope.');
+  }
   const authoritativeRun = options.resumeRunId ? await resumeRun(options.resumeRunId) : await createRun();
   const runId = authoritativeRun.run_id;
   options.onRunStarted?.(runId);
@@ -544,7 +546,7 @@ export const analyzeDocument = async (
       const previous = previousAcquisition.payload.integrity;
       if (previous?.registry_hash !== evidenceIntegrity.registry_hash
         || previous?.packet_manifest_hash !== evidenceIntegrity.packet_manifest_hash) {
-        throw new Error('RECOVERY_EVIDENCE_CHANGED');
+        throw new AnalysisRecoveryUnavailableError(runId, 'The current files or scope differ from the interrupted assessment. Restore the original inputs to resume it, or start a new assessment with the current inputs.');
       }
     } else {
       await checkpoint('acquisition', 'accepted', {
@@ -1995,7 +1997,7 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
     if (!completionIntent) {
       if (hasRecoverableCheckpoint) {
         const recoveryCode = phase1Uncertain ? 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT'
-          : previousAcquisition && namedCode === 'RECOVERY_EVIDENCE_CHANGED' ? 'DOMAIN_ANALYSIS_FAILED' : errorCode;
+          : previousAcquisition && error instanceof AnalysisRecoveryUnavailableError ? 'DOMAIN_ANALYSIS_FAILED' : errorCode;
         await suspendRun(runId, recoveryCode).catch(() => undefined);
       }
       else await failRun(runId, errorCode).catch(() => undefined);

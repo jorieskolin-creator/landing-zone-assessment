@@ -21,7 +21,7 @@ import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { Step0ScopeForm } from './components/Step0ScopeForm';
 import { IntakeHero } from './components/IntakeHero';
 import { checkSession, logout } from './services/authService';
-import { acknowledgeRun, assessmentRunErrorMessage, deleteRun, getRun } from './services/runLifecycleService';
+import { acknowledgeRun, AnalysisRecoveryUnavailableError, assessmentRunErrorMessage, deleteRun, getRun, isRunExpired } from './services/runLifecycleService';
 import { recoverCheckpointResult } from './services/checkpointRecoveryService';
 import { buildReportViewModel } from './services/reportViewModel';
 import { persistencePrefix } from './knowledge_base';
@@ -485,6 +485,12 @@ const PrivacyReviewPanel: React.FC<{
   );
 };
 
+interface SimulationAnalysisInput {
+  evidenceFiles: UploadedFile[];
+  label: string;
+  scope: AssessmentScope;
+}
+
 const App: React.FC = () => {
   const [files, setFiles] = useState<UploadedFile[]>([]);
   const [parsing, setParsing] = useState(false);
@@ -494,6 +500,7 @@ const App: React.FC = () => {
   const [pipelineProgress, setPipelineProgress] = useState<Partial<Record<PipelineProgressStage, PipelineProgressUpdate>>>({});
   const [completedDomains, setCompletedDomains] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [newAnalysis, setNewAnalysis] = useState<{ runId: string; simulation?: SimulationAnalysisInput } | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'audit' | 'strategy' | 'reference'>('overview');
   const [viewMode, setViewMode] = useState<'dashboard' | 'report'>('dashboard');
   const [scanResult, setScanResult] = useState<ScanResult>({ score: 0, status: 'Insufficient', message: 'Waiting...', details: [], canRun: false });
@@ -617,11 +624,11 @@ const App: React.FC = () => {
         const run = await getRun(runId);
         const recoverable = ['recovery_required', 'ready_for_delivery'].includes(run.state)
           || (run.state === 'completed' && run.cleanup_status !== 'verified');
-        if (run.state === 'active') {
+        if (run.state === 'active' && !isRunExpired(run)) {
           setRecoveryNotice('The previous assessment is still active. Wait for it to finish or reset the session to start a separate assessment.');
           return;
         }
-        if (!recoverable) {
+        if (!recoverable || isRunExpired(run)) {
           window.localStorage.removeItem(ACTIVE_RUN_KEY);
           return;
         }
@@ -630,7 +637,7 @@ const App: React.FC = () => {
           if (run.failure_code === 'DOMAIN_ANALYSIS_FAILED') {
             setRecoveryNotice('The interrupted analysis can reuse completed domains. Use the original files and scope, then run analysis again.');
           } else if (run.failure_code === 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT') {
-            setRecoveryNotice('A provider attempt has an unknown outcome. Reset the session to start a separate assessment.');
+            setRecoveryNotice('The interrupted assessment has an unresolved provider attempt. Starting analysis will offer a separate run.');
           }
           return;
         }
@@ -972,7 +979,7 @@ const App: React.FC = () => {
 
   const removeFile = (id: string) => setFiles(files.filter(f => f.id !== id));
 
-  const runAnalyze = async (opts?: { evidenceFiles: UploadedFile[]; label: string; scope: AssessmentScope }) => {
+  const runAnalyze = async (opts?: SimulationAnalysisInput, startFreshForRunId?: string) => {
     const scope = opts?.scope || lockedScope;
     if (!scope) {
       setError('Lock Step 0 scope before scoring. Scoring cannot begin against an unnamed estate.');
@@ -982,6 +989,7 @@ const App: React.FC = () => {
     setPipelineProgress({});
     setCompletedDomains([]);
     setError(null);
+    setNewAnalysis(null);
     PerformanceMonitor.start('FullAnalysis');
     try {
       const evidenceFiles = opts?.evidenceFiles ?? files;
@@ -1026,16 +1034,18 @@ const App: React.FC = () => {
         if (error instanceof Error && error.message === 'RUN_NOT_FOUND') return null;
         throw error;
       }) : null;
-      if (pendingRun?.state === 'active') {
+      const unexpiredRun = pendingRun && !isRunExpired(pendingRun) ? pendingRun : null;
+      if (unexpiredRun?.state === 'active') {
         setError('The previous assessment is still active. Wait for it to finish or reset the session to start a separate assessment.');
         return;
       }
-      if (pendingRun?.state === 'recovery_required' && pendingRun.failure_code === 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT') {
-        setError('A provider attempt has an unknown outcome. This run cannot be safely retried. Reset the session to start a separate assessment.');
-        return;
+      let resumeRunId: string | undefined;
+      if (unexpiredRun?.state === 'recovery_required' && unexpiredRun.run_id !== startFreshForRunId) {
+        if (unexpiredRun.failure_code === 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT') {
+          throw new AnalysisRecoveryUnavailableError(unexpiredRun.run_id, 'A provider attempt has an unknown outcome. You can start a separate assessment with the current evidence and scope.');
+        }
+        if (unexpiredRun.failure_code === 'DOMAIN_ANALYSIS_FAILED') resumeRunId = unexpiredRun.run_id;
       }
-      const resumeRunId = pendingRun?.state === 'recovery_required' && pendingRun.failure_code === 'DOMAIN_ANALYSIS_FAILED'
-        ? pendingRun.run_id : undefined;
       const data = await analyzeDocument(sources, update => {
         setPipelineProgress(current => ({ ...current, [update.stage]: update }));
         if (update.stage === 'analysis' && update.domain_id) {
@@ -1048,6 +1058,7 @@ const App: React.FC = () => {
         workshopSession: opts ? undefined : normalizeWorkshopSession(workshopSession),
         onRunStarted: runId => {
           if (typeof window !== 'undefined') window.localStorage.setItem(ACTIVE_RUN_KEY, runId);
+          setRecoveryNotice(null);
         }
       });
       if (!data.phase_2_validation?.metrics) throw new Error("Analysis returned incomplete data.");
@@ -1072,6 +1083,9 @@ const App: React.FC = () => {
         }
       }
     } catch (error) {
+      if (error instanceof AnalysisRecoveryUnavailableError) {
+        setNewAnalysis({ runId: error.runId, simulation: opts });
+      }
       setError(assessmentRunErrorMessage(error));
     } finally {
       setLoading(false);
@@ -1616,7 +1630,20 @@ const App: React.FC = () => {
                 {error && (
                   <div className="mt-6 p-6 rounded-[18px] border flex items-start gap-4 animate-fade-in bg-rose-50 border-rose-200 text-rose-800">
                     <h4 className="font-bold">Error</h4>
-                    <p>{error}</p>
+                    <div className="space-y-3">
+                      <p role="alert">{error}</p>
+                      {newAnalysis && (
+                        <button
+                          type="button"
+                          className="lz-btn lz-btn-primary disabled:opacity-45"
+                          disabled={!authenticated || parsing || (!newAnalysis.simulation
+                            && (!lockedScope || !scanResult.canRun || files.length < MIN_FILES || files.length > MAX_FILES))}
+                          onClick={() => void runAnalyze(newAnalysis.simulation, newAnalysis.runId)}
+                        >
+                          Start new assessment
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </>

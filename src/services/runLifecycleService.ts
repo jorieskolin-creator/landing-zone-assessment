@@ -4,13 +4,20 @@ export interface AuthoritativeRun { run_id:string; state:RunState; failure_code?
 const states=new Set<RunState>(['active','recovery_required','ready_for_delivery','completed','failed','deletion_requested','deleted','expired']);
 const cleanups=new Set([null,'pending','in_progress','verified','retryable_failure']);
 const errorCodes=new Set(['INVALID_REQUEST','RUN_NOT_FOUND','RUN_INACTIVE','INVALID_RUN_TRANSITION','DEPENDENCY_UNAVAILABLE','SCHEMA_INCOMPATIBLE','VERCEL_GOVERNED_DISPATCH_UNSUPPORTED']);
+export const isRunExpired = (run: AuthoritativeRun, now = Date.now()): boolean =>
+  run.state === 'expired' || [run.effective_expires_at, run.absolute_deadline_at]
+    .some(deadline => deadline !== undefined && Date.parse(deadline) <= now);
+
+export class AnalysisRecoveryUnavailableError extends Error {
+  constructor(public readonly runId: string, message: string) {
+    super(message);
+    this.name = 'AnalysisRecoveryUnavailableError';
+  }
+}
+
 export function assessmentRunErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
   switch (message) {
-    case 'RECOVERY_EVIDENCE_CHANGED':
-      return 'Recovery needs the original files and scope. Restore them to retry the interrupted domains, or reset the session to start a new assessment.';
-    case 'ACQUISITION_CHECKPOINT_UNAVAILABLE':
-      return 'The acquisition checkpoint is unavailable. Reset the session to start a new assessment.';
     case 'SCHEMA_INCOMPATIBLE':
       return 'The assessment server and PostgreSQL schema are incompatible. Verify that the required database migration was applied, then restart the service.';
     case 'DEPENDENCY_UNAVAILABLE':
@@ -34,5 +41,14 @@ export const acknowledgeRun=(id:string)=>command(id,'acknowledge');
 export async function completeRun(id:string,quality:AcquisitionQualityPersistence,shadowTelemetry:ShadowTelemetryPersistence){let first:unknown;const delays=[250,500,1000,2000];for(let attempt=0;attempt<=delays.length;attempt++){try{const completed=await command(id,'complete',quality,shadowTelemetry);if(completed.state==='completed'&&completed.cleanup_status==='verified')return completed;}catch(error){if(error instanceof Error&&definitiveCompletionErrors.has(error.message))throw error;first??=error;}const status=await getRun(id).catch(()=>null);if(status?.state!=='active'&&status?.state!=='completed')break;if(attempt<delays.length)await sleep(delays[attempt]);}throw first instanceof Error?first:new Error('RUN_DEPENDENCY_UNAVAILABLE');}
 export const failRun=(id:string,failureCode='PIPELINE_FAILED')=>command(id,'fail',undefined,undefined,failureCode);
 export const suspendRun=(id:string,failureCode='PIPELINE_FAILED')=>command(id,'suspend',undefined,undefined,failureCode);
-export const resumeRun=(id:string)=>command(id,'resume');
+export async function resumeRun(id: string): Promise<AuthoritativeRun> {
+  try {
+    return await command(id, 'resume');
+  } catch (error) {
+    if (error instanceof Error && ['INVALID_RUN_TRANSITION', 'RUN_INACTIVE', 'RUN_NOT_FOUND'].includes(error.message)) {
+      throw new AnalysisRecoveryUnavailableError(id, 'The previous assessment could not be resumed. You can start a new assessment with the current evidence and scope.');
+    }
+    throw error;
+  }
+}
 export const deleteRun=(id:string)=>request({method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:id})});
