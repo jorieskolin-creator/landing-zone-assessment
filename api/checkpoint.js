@@ -19,10 +19,22 @@ export function checkpointHandler(repository,redis){return async(req,res)=>{
     if(req.method==='POST'){
       const body=req.body;const keys=body?.parent_hash===undefined?['run_id','kind','scope','payload']:['run_id','kind','scope','payload','parent_hash'];
       if(!exact(body,keys)||typeof body.run_id!=='string'||!UUID.test(body.run_id)||typeof body.kind!=='string'||!KINDS.has(body.kind)||typeof body.scope!=='string'||!IDENT.test(body.scope)||!body.payload||typeof body.payload!=='object'||Array.isArray(body.payload)||(body.parent_hash!==undefined&&(typeof body.parent_hash!=='string'||!HASH.test(body.parent_hash))))return res.status(400).json({error:'INVALID_REQUEST'});
-      const payloadKeys = body.kind === 'phase1'
+      const domainCheckpoint = body.kind === 'phase1' && /^domain:[A-H]$/.test(body.scope);
+      const payloadKeys = domainCheckpoint ? ['domain_checkpoint'] : body.kind === 'phase1'
         ? [...PAYLOAD_KEYS.phase1, ...PHASE1_LINEAGE_FIELDS.filter(field => Object.hasOwn(body.payload, field))]
         : PAYLOAD_KEYS[body.kind];
       if(!exact(body.payload,payloadKeys)||Object.values(body.payload).some(value=>value===undefined))return res.status(400).json({error:'INVALID_REQUEST'});
+      if (domainCheckpoint) {
+        const domain = body.payload.domain_checkpoint;
+        if (!exact(domain, ['binding', 'result_hash', 'packet_hash', 'result'])
+          || !HASH.test(domain.binding) || !HASH.test(domain.result_hash)
+          || !/^fnv1a_[a-f0-9]{8}$/.test(domain.packet_hash)
+          || domain.result?.evidenceCheck?.batch_id !== body.scope.slice('domain:'.length)
+          || domain.result.evidenceCheck.failed || domain.result.uncertainAttempt !== false
+          || sha256(JSON.stringify(domain.result)) !== domain.result_hash) {
+          return res.status(400).json({error:'INVALID_REQUEST'});
+        }
+      }
       const raw=JSON.stringify(body.payload);if(!raw||raw.length>1572864)return res.status(400).json({error:'INVALID_REQUEST'});
       const inspected=inspectOutput(raw,{packet_id:'checkpoint',packet_hash:'checkpoint',run_id:body.run_id,stage:body.kind,provider:'internal',model:'checkpoint'}).text;
       if(inspected.length>1572864)return res.status(400).json({error:'INVALID_REQUEST'});

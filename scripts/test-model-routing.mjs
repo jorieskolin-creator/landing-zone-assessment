@@ -145,7 +145,7 @@ assert.deepEqual(productionConfig.routes.forensic_audit.map(v => `${v.provider}:
 ]);
 assert.deepEqual(settingsForProfile(productionConfig.routes.forensic_audit[0]), {
   max_tokens: 32768,
-  reasoning_effort: 'medium',
+  reasoning_effort: 'low',
 });
 assert.deepEqual(settingsForProfile(productionConfig.routes.forensic_audit[1]), {
   max_tokens: 32768,

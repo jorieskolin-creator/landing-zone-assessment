@@ -15,7 +15,7 @@ import {
   EvidenceLaneStagePacket,
   EvidenceQuote,
 } from '../types';
-import { runStage, RunContext, serverLog } from './modelRouter';
+import { isUncertainProviderAttempt, runStage, RunContext, serverLog } from './modelRouter';
 // @ts-expect-error Pure JS contracts are also consumed by the server-side worker.
 import { OUTPUT_CONTRACT_IDS } from '../../lib/outputContracts.js';
 import { isEvidenceQuoteBoundToChunk, isEvidenceQuoteBoundToDerivedEvidence, isValidEvidenceVerifierItem, packetCitationInspector, stampQuoteLocators, verifyTextEvidenceSupport } from './evidenceSupport';
@@ -458,7 +458,9 @@ export const runEvidenceCheck = async (
   const expectedIds = expectedIdsByStream(batchId);
   let lastError: any;
 
+  let attemptsMade = 0;
   for (let attempt = 1; attempt <= 2; attempt++) {
+    attemptsMade = attempt;
     try {
     const referenceKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
       batchId,
@@ -570,6 +572,7 @@ export const runEvidenceCheck = async (
     };
     } catch (error: any) {
       lastError = error;
+      if (isUncertainProviderAttempt(error)) break;
       if (attempt < 2) {
         await serverLog(ctx.runId, 'warn', 'evidence_check_retry', {
           batch: batchId,
@@ -584,7 +587,7 @@ export const runEvidenceCheck = async (
   const failureCode = evidenceCheckFailureCode(lastError);
   await serverLog(ctx.runId, 'warn', 'evidence_check_unavailable', {
     batch: batchId,
-    attempts: 2,
+    attempts: attemptsMade,
     error_code: failureCode,
     valid_items: lastError?.validItems,
     expected_items: lastError?.expectedItems,

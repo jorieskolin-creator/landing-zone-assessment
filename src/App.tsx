@@ -617,12 +617,23 @@ const App: React.FC = () => {
         const run = await getRun(runId);
         const recoverable = ['recovery_required', 'ready_for_delivery'].includes(run.state)
           || (run.state === 'completed' && run.cleanup_status !== 'verified');
+        if (run.state === 'active') {
+          setRecoveryNotice('The previous assessment is still active. Wait for it to finish or reset the session to start a separate assessment.');
+          return;
+        }
         if (!recoverable) {
           window.localStorage.removeItem(ACTIVE_RUN_KEY);
           return;
         }
         const recovered = await recoverCheckpointResult(runId);
-        if (!recovered) return;
+        if (!recovered) {
+          if (run.failure_code === 'DOMAIN_ANALYSIS_FAILED') {
+            setRecoveryNotice('The interrupted analysis can reuse completed domains. Use the original files and scope, then run analysis again.');
+          } else if (run.failure_code === 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT') {
+            setRecoveryNotice('A provider attempt has an unknown outcome. Reset the session to start a separate assessment.');
+          }
+          return;
+        }
         saveAssessmentToSession(recovered.result, 'completed_assessment');
         setPreparedResult(recovered.result, 'completed_assessment');
         setViewMode('dashboard');
@@ -1010,6 +1021,21 @@ const App: React.FC = () => {
         structured_tables:file.structuredTables,
         ...(file.kind === 'image' ? {} : file.pages?.length ? {pages:file.pages} : {text:file.text})
       }));
+      const pendingRunId = window.localStorage.getItem(ACTIVE_RUN_KEY);
+      const pendingRun = pendingRunId ? await getRun(pendingRunId).catch(error => {
+        if (error instanceof Error && error.message === 'RUN_NOT_FOUND') return null;
+        throw error;
+      }) : null;
+      if (pendingRun?.state === 'active') {
+        setError('The previous assessment is still active. Wait for it to finish or reset the session to start a separate assessment.');
+        return;
+      }
+      if (pendingRun?.state === 'recovery_required' && pendingRun.failure_code === 'PHASE1_UNRESOLVED_PROVIDER_ATTEMPT') {
+        setError('A provider attempt has an unknown outcome. This run cannot be safely retried. Reset the session to start a separate assessment.');
+        return;
+      }
+      const resumeRunId = pendingRun?.state === 'recovery_required' && pendingRun.failure_code === 'DOMAIN_ANALYSIS_FAILED'
+        ? pendingRun.run_id : undefined;
       const data = await analyzeDocument(sources, update => {
         setPipelineProgress(current => ({ ...current, [update.stage]: update }));
         if (update.stage === 'analysis' && update.domain_id) {
@@ -1018,6 +1044,7 @@ const App: React.FC = () => {
       }, {
         deepMode,
         scope,
+        resumeRunId,
         workshopSession: opts ? undefined : normalizeWorkshopSession(workshopSession),
         onRunStarted: runId => {
           if (typeof window !== 'undefined') window.localStorage.setItem(ACTIVE_RUN_KEY, runId);
