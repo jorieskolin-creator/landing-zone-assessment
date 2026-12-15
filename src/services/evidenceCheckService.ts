@@ -15,7 +15,7 @@ import {
   EvidenceLaneStagePacket,
   EvidenceQuote,
 } from '../types';
-import { isUncertainProviderAttempt, runStage, RunContext, serverLog } from './modelRouter';
+import { isNonRetryableGovernanceError, isUncertainProviderAttempt, runStage, RunContext, serverLog } from './modelRouter';
 // @ts-expect-error Pure JS contracts are also consumed by the server-side worker.
 import { OUTPUT_CONTRACT_IDS } from '../../lib/outputContracts.js';
 import { isEvidenceQuoteBoundToChunk, isEvidenceQuoteBoundToDerivedEvidence, isValidEvidenceVerifierItem, packetCitationInspector, stampQuoteLocators, verifyTextEvidenceSupport } from './evidenceSupport';
@@ -464,7 +464,7 @@ export const runEvidenceCheck = async (
     try {
     const referenceKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
       batchId,
-      maxDocChars: 1100,
+      stage: 'evidence_check',
       label: 'evidence_check',
     });
     const resp = await runStage('evidence_check', {
@@ -572,7 +572,7 @@ export const runEvidenceCheck = async (
     };
     } catch (error: any) {
       lastError = error;
-      if (isUncertainProviderAttempt(error)) break;
+      if (isUncertainProviderAttempt(error) || isNonRetryableGovernanceError(error)) break;
       if (attempt < 2) {
         await serverLog(ctx.runId, 'warn', 'evidence_check_retry', {
           batch: batchId,

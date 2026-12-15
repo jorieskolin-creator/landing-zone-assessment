@@ -1,7 +1,7 @@
 
 import { generateBatchSystemInstruction, generateBatchUserPrompt, generateTargetedBatchUserPrompt } from './prompts';
 import { BATCH_DEFINITIONS, BATCH_IDS, expectedBatchOutputIdsFor, knowledgeBaseService } from './knowledge_base';
-import { runStage, serverLog, RunContext, isUncertainProviderAttempt, StageExecutionError, StageExhaustedError } from './services/modelRouter';
+import { runStage, serverLog, RunContext, isNonRetryableGovernanceError, isUncertainProviderAttempt, StageExecutionError, StageExhaustedError } from './services/modelRouter';
 import { StageId } from './models';
 // @ts-expect-error Pure JS contracts are also consumed by the server-side worker.
 import { OUTPUT_CONTRACT_IDS, assertForensicBatchIds, forensicBucketsFromContract, forensicClientFailureCode, validateOutputContractText } from '../lib/outputContracts.js';
@@ -76,10 +76,15 @@ const runSingleBatch = async (
   const definitions = BATCH_DEFINITIONS[batchId];
   const systemInstruction = generateBatchSystemInstruction(batchId, definitions.title);
   const userPrompt = userPromptOverride || generateBatchUserPrompt(batchId, definitions);
+  const kbStage = stage === 'targeted_rescan' ? 'targeted_rescan' : 'forensic_audit';
+  const criterionIds = stage === 'targeted_rescan' && expectedIds
+    ? [...expectedIds.maturity, ...expectedIds.antipattern]
+    : undefined;
   const referenceKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
     batchId,
-    maxDocChars: userPromptOverride ? 1000 : 1400,
-    label: userPromptOverride ? 'targeted_rescan' : 'forensic_audit',
+    stage: kbStage,
+    criterionIds,
+    label: kbStage,
   });
 
   const userText = `${userPrompt}
@@ -212,7 +217,7 @@ const runTargetedRescan = async (
       return await runSingleBatch(batchId, text, images, ctx, prompt, 'targeted_rescan', { maturity: maturityIds, antipattern: antipatternIds });
     } catch (error) {
       lastError = error;
-      if (isUncertainProviderAttempt(error)) break;
+      if (isUncertainProviderAttempt(error) || isNonRetryableGovernanceError(error)) break;
     }
   }
   throw lastError;
@@ -494,7 +499,7 @@ export const runPhase1Audit = async (
           attempt,
           ...failure,
         });
-        if (uncertainAttempt || isUncertainProviderAttempt(error)) break;
+        if (uncertainAttempt || isUncertainProviderAttempt(error) || isNonRetryableGovernanceError(error)) break;
         if (attempt === 1) sourcePackets?.resetExpandedPacket?.(batchId);
       }
     }

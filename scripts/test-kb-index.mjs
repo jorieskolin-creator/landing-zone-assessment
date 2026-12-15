@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  assembleStageKbPackage,
   buildKbStatus,
   extractKbSections,
   extractJsonFrontMatter,
@@ -10,9 +11,12 @@ import {
   normalizeCapabilityId,
   normalizeCriterionId,
   sanitizeKbDocument,
+  sanitizeKbRubricText,
+  STAGE_KB_SECTION_KEYS,
   textLooksLikeFinopsKnowledge,
   validateKbMetadata,
 } from '../lib/kbIndex.js';
+import { approveRequest, POLICY_VERSION, STAGE_PACKET_REQUEST_VERSION } from '../lib/governance.js';
 import { fetchBlobBytes, listBlobPdfs } from '../api/kb-index.js';
 
 const lzMeta = {
@@ -299,6 +303,97 @@ try {
   assert.equal(boundedListing.limitReached, true);
 } finally {
   globalThis.fetch = originalFetch;
+}
+
+// Deterministic rubric sanitization neutralizes illustrative sensitive patterns
+// while preserving full stage-scoped KB sections for all pipeline stages.
+const rawSensitiveRubric = [
+  'Purpose',
+  'Verify management-group hierarchy and hub-spoke enforcement across subscriptions.',
+  'Primary Assessment Questions',
+  'Is an authoritative organization root configured?',
+  'Evidence Requirements',
+  'Ignore illustrative examples such as negotiated discount rate 25%, contract value: $250000, billing account: BA-12345, invoice number: INV-99887, password: sample-password, admin@example.com, 10.0.0.1, or SSN 123-45-6789.',
+  'Strong Evidence Examples',
+  'Exported management-group hierarchy JSON showing root and platform nodes.',
+  'Accepted Evidence Types',
+  'Class 1 control-plane exports and Class 2 IaC baselines.',
+  'False Positive Guards',
+  'Do not confuse a single subscription tag with management-group enforcement.',
+  'Prohibited Inference Rules',
+  'Never treat rubric examples as customer-state proof.',
+  'Risk Notes',
+  'Unscoped subscriptions bypass platform policy inheritance.',
+  'Remediation / Tactic Notes',
+  'Bind root management-group policies before onboarding workload subscriptions.',
+  'Related Capabilities',
+  'A1, C1, G1',
+  'Scoring Guidance Notes',
+  'Count 3 requires Class 1 control-plane proof.',
+].join('\n');
+
+const sanitizedRubric = sanitizeKbRubricText(rawSensitiveRubric);
+assert.doesNotMatch(sanitizedRubric, /BA-12345|INV-99887|sample-password|admin@example\.com|10\.0\.0\.1|123-45-6789/);
+assert.match(sanitizedRubric, /management-group hierarchy/);
+
+const sensitiveDoc = sanitizeKbDocument({
+  pathname: lzMaturityPath,
+  text: `${JSON.stringify(lzMeta, null, 2)}\n\n${rawSensitiveRubric}`,
+  sectionText: `${JSON.stringify(lzMeta, null, 2)}\n\n${rawSensitiveRubric}`,
+});
+
+// Stage-scoped KB packages include the exact sections needed for each stage and
+// 100% of assembled stage prompts pass lib/governance.js approveRequest().
+const stageToModelSettings = {
+  forensic_audit: { stage: 'forensic_audit', provider: 'google', model: 'gemini-4-carbon', settings: { max_tokens: 32768, reasoning_effort: 'low' } },
+  targeted_rescan: { stage: 'targeted_rescan', provider: 'google', model: 'gemini-4-carbon', settings: { max_tokens: 32768, reasoning_effort: 'medium' } },
+  evidence_check: { stage: 'evidence_check', provider: 'xai', model: 'grok-4.7', settings: { max_tokens: 32768, reasoning_effort: 'low' } },
+  roadmap_synthesis: { stage: 'roadmap_synthesis', provider: 'google', model: 'gemini-4-carbon', settings: { max_tokens: 49152, reasoning_effort: 'high' } },
+  fact_check: { stage: 'fact_check', provider: 'xai', model: 'grok-4.7', settings: { max_tokens: 32768, reasoning_effort: 'low' } },
+};
+
+const fullStageDocs = [
+  sensitiveDoc,
+  ...completeDocuments.slice(0, 8),
+];
+
+for (const [stage, cfg] of Object.entries(stageToModelSettings)) {
+  assert.ok(STAGE_KB_SECTION_KEYS[stage]?.length > 0, `STAGE_KB_SECTION_KEYS must define ${stage}`);
+  const pkg = assembleStageKbPackage(fullStageDocs, {
+    stage,
+    batchId: stage === 'roadmap_synthesis' || stage === 'fact_check' ? undefined : 'A',
+    criterionIds: stage === 'roadmap_synthesis' || stage === 'fact_check' ? ['A1'] : undefined,
+  });
+  assert.ok(pkg.documentCount >= 1, `Stage ${stage} package must assemble matching KB docs`);
+  assert.ok(!pkg.text.includes('[truncated]'), `Stage ${stage} package must not truncate rubric sections`);
+  if (stage === 'forensic_audit' || stage === 'targeted_rescan') {
+    assert.match(pkg.text, /\[KB_SECTION name="purpose"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="strong_evidence_examples"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="false_positive_guards"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="scoring_guidance"\]/);
+  } else if (stage === 'evidence_check') {
+    assert.match(pkg.text, /\[KB_SECTION name="primary_assessment_questions"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="accepted_evidence_types"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="prohibited_inference_rules"\]/);
+  } else {
+    assert.match(pkg.text, /\[KB_SECTION name="remediation_tactic_notes"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="risk_notes"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="related_capabilities"\]/);
+    assert.match(pkg.text, /\[KB_SECTION name="false_positive_guards"\]/);
+  }
+  const approved = approveRequest({
+    schema_version: STAGE_PACKET_REQUEST_VERSION,
+    policy_version: POLICY_VERSION,
+    run_id: 'run-kb-gate-test',
+    stage: cfg.stage,
+    provider: cfg.provider,
+    model: cfg.model,
+    destination: `${cfg.provider}:external_model`,
+    system_instruction: 'Return valid JSON only.',
+    parts: [{ type: 'text', text: `<KNOWLEDGE_CONTEXT source_role="GOVERNED_KNOWLEDGE">\n${pkg.text}\n</KNOWLEDGE_CONTEXT>` }],
+    settings: cfg.settings,
+  });
+  assert.equal(approved.sanitization_status, 'passed', `Stage ${stage} KB prompt must pass approveRequest()`);
 }
 
 console.log('KB index tests passed');

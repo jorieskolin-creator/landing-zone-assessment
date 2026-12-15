@@ -1571,7 +1571,7 @@ export interface RemoteKnowledgeBaseDocument {
   body_excerpt: string;
 }
 
-export type KnowledgePacketStage = 'forensic_audit' | 'evidence_check' | 'synthesis' | 'roadmap_synthesis';
+export type KnowledgePacketStage = 'forensic_audit' | 'targeted_rescan' | 'evidence_check' | 'synthesis' | 'roadmap_synthesis' | 'fact_check';
 
 export interface ShadowKnowledgePacket {
   schema_version: 'shadow_knowledge_packet_v1';

@@ -46,6 +46,30 @@ export const isUncertainProviderAttempt = (error: unknown): boolean =>
   error instanceof StageExecutionError
   && ['OUTCOME_UNKNOWN', 'DEPENDENCY_UNCERTAINTY', 'RESULT_UNAVAILABLE', 'INVALID_GOVERNED_OUTPUT', 'EXPIRED'].includes(error.code);
 
+const NON_RETRYABLE_GOVERNANCE_CODES = new Set([
+  'RESIDUAL_CLASSIFICATION_REJECTED',
+  'SECRET_MATERIAL_REJECTED',
+  'IMAGE_PAYLOAD_DISABLED',
+  'SPLIT_IDENTIFIER_REJECTED',
+  'DESTINATION_NOT_AUTHORIZED',
+  'DESTINATION_NOT_CONFIGURED',
+  'OUTPUT_CONTRACT_NOT_AUTHORIZED',
+  'STAGE_PACKET_REJECTED',
+  'INVALID_PACKET_APPROVAL',
+  'INVALID_PACKET',
+  'INVALID_PACKET_KEYS',
+  'INVALID_TEXT',
+  'RUN_INACTIVE',
+]);
+
+export const isNonRetryableGovernanceError = (error: unknown): boolean => {
+  if (error instanceof StageExecutionError) {
+    return NON_RETRYABLE_GOVERNANCE_CODES.has(error.code) || (!error.fallbackAllowed && !isUncertainProviderAttempt(error));
+  }
+  const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : '';
+  return NON_RETRYABLE_GOVERNANCE_CODES.has(code);
+};
+
 export const preferredStageFailureCode = (failedCodes: string[]): string => {
   const codes = failedCodes.map(code => String(code || '').trim().toUpperCase()).filter(Boolean);
   const semantic = codes.filter(code =>

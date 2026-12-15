@@ -67,6 +67,7 @@ export interface FactCheckInputs {
   // against THIS, not the customer source document.
   tactics?: StrategicTactic[];
   tacticActivityPlaybook?: TacticActivityPlaybookEntry[];
+  referenceKbContext?: string;
 }
 
 export interface RoadmapFactCheckInputs extends FactCheckInputs {
@@ -482,7 +483,7 @@ ${compactMetrics(inputs.phase2)}
 <phase_1_evidence>
 ${compactEvidence(inputs.phase1)}
 </phase_1_evidence>
-
+${inputs.referenceKbContext ? `\n<reference_knowledge_base source_role="GOVERNED_KNOWLEDGE">\n${inputs.referenceKbContext}\n</reference_knowledge_base>\n` : ''}
 <source_document>
 ${inputs.sourceDocument.substring(0, MAX_SOURCE_CHARS)}
 </source_document>
@@ -563,7 +564,7 @@ ${compactTactics(inputs.tactics)}
 <tactic_activity_playbook>
 ${compactTacticActivityPlaybook(inputs.tacticActivityPlaybook)}
 </tactic_activity_playbook>
-
+${inputs.referenceKbContext ? `\n<reference_knowledge_base source_role="GOVERNED_KNOWLEDGE">\n${inputs.referenceKbContext}\n</reference_knowledge_base>\n` : ''}
 <source_document>
 ${inputs.sourceDocument.substring(0, MAX_SOURCE_CHARS)}
 </source_document>
