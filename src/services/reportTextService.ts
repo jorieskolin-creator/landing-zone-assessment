@@ -53,6 +53,43 @@ export const renderInlineMarkdownHtml = (text: string): string => {
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
 };
 
+export interface SplitActionProvenance {
+  prose: string;
+  evidenceBasis: string[];
+  tacticIds: string[];
+}
+
+const TRAILING_PROVENANCE_TOKEN_RX = /\[((?:AP-)?[A-H][1-5](?:\s*[-–—]\s*(?:AP-)?[A-H]?[1-5])?|TAC-[A-Z0-9-]+)\]/gi;
+const TRAILING_PROVENANCE_CLUSTER_RX = /(?:\s*(?:\[(?:(?:AP-)?[A-H][1-5](?:\s*[-–—]\s*(?:AP-)?[A-H]?[1-5])?|TAC-[A-Z0-9-]+)\][,;\s]*))+[.!?]?\s*$/i;
+
+// Separates trailing [A-H][1-5] criterion tags (including ranges such as
+// [E1-E5], [H1-H5], [AP-G3]) and [TAC-*] tactic IDs from the end of a roadmap
+// How action so prose stays readable while provenance renders cleanly in the
+// muted Evidence basis footer.
+export const splitActionProvenance = (action: string): SplitActionProvenance => {
+  const raw = String(action || '').trim();
+  if (!raw) return { prose: '', evidenceBasis: [], tacticIds: [] };
+  const clusterMatch = raw.match(TRAILING_PROVENANCE_CLUSTER_RX);
+  if (!clusterMatch || clusterMatch.index === undefined) {
+    return { prose: raw, evidenceBasis: [], tacticIds: [] };
+  }
+  const cluster = clusterMatch[0];
+  const evidenceBasis: string[] = [];
+  const tacticIds: string[] = [];
+  for (const match of cluster.matchAll(TRAILING_PROVENANCE_TOKEN_RX)) {
+    const token = match[1].trim().toUpperCase();
+    if (!token) continue;
+    if (token.startsWith('TAC-')) {
+      if (!tacticIds.includes(token)) tacticIds.push(token);
+    } else if (!evidenceBasis.includes(token)) {
+      evidenceBasis.push(token);
+    }
+  }
+  const stripped = raw.slice(0, clusterMatch.index).trim().replace(/[,;:\s]+$/, '');
+  const prose = stripped || raw;
+  return { prose, evidenceBasis, tacticIds };
+};
+
 export const renderMarkdownSummaryHtml = (content: string): string => {
   if (!content.trim()) return '';
   return content

@@ -1343,6 +1343,7 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
     });
 
     const buildFallbackDiagnosis = () => ({
+      executive_summary: `${overallScoreAvailable ? `Adjusted Landing Zone Maturity is ${Math.round(validationData.metrics.adjusted_maturity!)}/100 (${validationData.lz_maturity_label || validationData.crawl_walk_run})` : 'Maturity classification is withheld pending sufficient verified evidence'}. Across leadership, platform, security, and delivery lenses, verified evidence density stands at ${Math.round(validationData.metrics.evidence_density)}% with ${confirmedGaps.length} confirmed capability gap(s) and ${validationData.antipattern_findings.length} anti-pattern finding(s).`,
       primary_bottleneck: confirmedGaps[0] || validationData.antipattern_findings[0] || 'No single bottleneck dominated the validated audit output.',
       root_causes: [
         ...confirmedGaps.slice(0, 3),

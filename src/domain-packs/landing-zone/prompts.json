@@ -36,7 +36,7 @@
       "id": "lz-findings-synthesis",
       "stage": "findings_synthesis",
       "status": "contract_defined_content_pending",
-      "description": "Synthesize provider-scoped findings using Landing Zone report vocabulary.",
+      "description": "Synthesize provider-scoped findings using natural-language Landing Zone capability naming (no raw A1/AP-B2 taxonomy codes in prose) and emit a cross-lens diagnosis.executive_summary weaving CISO, Platform Owner, Security, and Application Delivery perspectives.",
       "referenced_design_area_ids": ["A", "B", "C", "D", "E", "F", "G", "H"],
       "referenced_criterion_ids": []
     },
@@ -44,7 +44,7 @@
       "id": "lz-roadmap-synthesis",
       "stage": "roadmap_synthesis",
       "status": "contract_defined_content_pending",
-      "description": "Permit tactics only from verified findings. Do not invent playbook content.",
+      "description": "Permit tactics only from verified findings. Emit 2-4 concrete phase deliverables per active phase and keep [Criterion] [TAC-*] provenance strictly at the end of How action bullets rather than mid-sentence.",
       "referenced_design_area_ids": ["A", "B", "C", "D", "E", "F", "G", "H"],
       "referenced_criterion_ids": []
     },
