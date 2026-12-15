@@ -137,7 +137,7 @@ export const Step0ScopeForm: React.FC<{
               ))}
             </ul>
             <p className="text-sm text-[var(--lz-muted)] mt-3">
-              Live inventory: {inventoryChoice === "yes" ? "Yes" : inventoryChoice === "partial" ? "Partial" : "No"} (file-set exports). Live cloud collection is not available.
+              Inventory exports included: {inventoryChoice === "yes" ? "Yes" : inventoryChoice === "partial" ? "Partial" : "No"}.
             </p>
             {locked.exclusions.providers.length > 0 && (
               <p className="text-sm text-[var(--lz-orange)] mt-2">
@@ -191,11 +191,10 @@ export const Step0ScopeForm: React.FC<{
 
   return (
     <section className="lz-meta" aria-labelledby="step0-title">
-      <h2 id="step0-title">Workshop details</h2>
+      <h2 id="step0-title">1. Define assessment scope</h2>
       <p className="lz-section-help">
-        Customer, clouds, tenant and design areas lock the playing field from Step 0 — the same
-        basic metadata as the Interview &amp; Evidence Discovery Questionnaire. Facilitator, date
-        and participants are optional workshop session fields only; they are not scored.
+        Enter the organization, cloud providers and tenant or organization roots, then choose the design areas to assess.
+        Workshop details are optional and do not affect scoring.
       </p>
 
       <div className="grid gap-3.5 grid-cols-1 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1fr]">
@@ -274,7 +273,7 @@ export const Step0ScopeForm: React.FC<{
           </div>
         </fieldset>
         <fieldset>
-          <legend className="lz-field-label">Live inventory</legend>
+          <legend className="lz-field-label">Inventory exports included?</legend>
           <div className="flex flex-wrap gap-2">
             {INVENTORY_CHOICES.map((choice) => (
               <label
@@ -299,8 +298,7 @@ export const Step0ScopeForm: React.FC<{
         </fieldset>
       </div>
       <p className="text-xs text-[var(--lz-muted)] mt-2">
-        Inventory exports are included in the file set when Live inventory is Yes or Partial.
-        Live cloud collection is not available in this release. Step 0 will not pretend a live read occurred.
+        Choose Yes or Partial if you will upload inventory exports. The engine does not connect to live cloud accounts.
       </p>
 
       <fieldset className="mt-5">
@@ -339,7 +337,7 @@ export const Step0ScopeForm: React.FC<{
             return (
               <label
                 key={area.id}
-                className={`flex items-start gap-4 cursor-pointer rounded-[18px] border px-4 py-3 ${
+                className={`flex items-start gap-4 cursor-pointer rounded-xl border px-4 py-3 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--lz-forest)] ${
                   selected ? "border-[var(--lz-blue2)] bg-[var(--lz-soft)]" : "border-[var(--lz-line)] bg-white"
                 }`}
               >
