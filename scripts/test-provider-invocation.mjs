@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { invokeProvider } from '../lib/providerInvocation.js';
 import { getOutputContract, OUTPUT_CONTRACT_IDS, structuredOutputForPacket } from '../lib/outputContracts.js';
 
@@ -32,6 +34,8 @@ const result = await invokeProvider(packet, {
 assert.equal(request.url, 'https://api.x.ai/v1/chat/completions');
 assert.equal(request.options.headers.Authorization, 'Bearer test-key-not-a-real-secret');
 assert.equal(request.body.model, 'grok-4.7');
+assert.equal(request.body.stream, true);
+assert.deepEqual(request.body.stream_options, { include_usage: true });
 assert.equal(request.body.max_completion_tokens, 16384);
 assert.equal(request.body.reasoning_effort, 'medium');
 assert.deepEqual(request.body.response_format, { type: 'json_object' });
@@ -213,7 +217,7 @@ const googleResult = await invokeProvider({
     };
   },
 });
-assert.equal(googleRequest.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
+assert.equal(googleRequest.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse');
 assert.equal(googleRequest.headers['x-goog-api-key'], 'test-gemini-key');
 assert.equal(googleRequest.body.generationConfig.thinkingConfig.thinkingLevel, 'medium');
 assert.equal(googleRequest.body.generationConfig.maxOutputTokens, 8192);
@@ -290,7 +294,7 @@ await invokeProvider({
     };
   },
 });
-assert.equal(carbonRequest.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent');
+assert.equal(carbonRequest.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse');
 assert.equal(carbonRequest.body.generationConfig.thinkingConfig.thinkingLevel, 'high');
 assert.equal(carbonRequest.body.generationConfig.maxOutputTokens, 49152);
 
@@ -451,5 +455,139 @@ await assert.rejects(invokeProvider(packet, {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   }),
 }), error => error.transportCategory === 'PROVIDER_DEADLINE');
+
+// SSE streaming over node:https transport across all 4 LZ providers.
+const envKey = name => `${name}_API_KEY`;
+const makeHttpsRequestMock = ({ statusCode = 200, headers = { 'content-type': 'text/event-stream' }, chunks = [] }) => {
+  const captured = [];
+  const httpsRequestFn = (options, onResponse) => {
+    const req = new EventEmitter();
+    req.destroy = err => { req.destroyed = true; if (err) req.emit('error', err); };
+    req.end = payload => {
+      captured.push({ options, body: JSON.parse(String(payload || '')) });
+      const res = new PassThrough();
+      res.statusCode = statusCode;
+      res.headers = headers;
+      process.nextTick(() => {
+        onResponse(res);
+        for (const chunk of chunks) res.write(chunk);
+        res.end();
+      });
+    };
+    return req;
+  };
+  return { httpsRequestFn, captured };
+};
+
+// OpenAI SSE streaming
+{
+  const { httpsRequestFn, captured } = makeHttpsRequestMock({
+    chunks: [
+      'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"{\\"ok\\":"}\n\n',
+      'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"true}"}\n\n',
+      'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":20,"output_tokens":6}}}\n\n',
+    ],
+  });
+  const streamed = await invokeProvider({ ...packet, provider: 'openai', model: 'gpt-6.2-sol' }, {
+    env: { [envKey('OPENAI')]: 'synthetic-openai' },
+    httpsRequestFn,
+  });
+  assert.equal(captured[0].options.hostname, 'api.openai.com');
+  assert.equal(captured[0].options.path, '/v1/responses');
+  assert.equal(captured[0].body.stream, true);
+  assert.equal(streamed.text, '{"ok":true}');
+  assert.deepEqual(streamed.usage, { input_tokens: 20, output_tokens: 6 });
+}
+
+// xAI SSE streaming
+{
+  const { httpsRequestFn, captured } = makeHttpsRequestMock({
+    chunks: [
+      'data: {"choices":[{"delta":{"content":"{\\"ok\\":"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"true}"},"finish_reason":"stop"}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":14,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":2}}}\n\n',
+      'data: [DONE]\n\n',
+    ],
+  });
+  const streamed = await invokeProvider(packet, {
+    env: { [envKey('XAI')]: 'synthetic-xai' },
+    httpsRequestFn,
+  });
+  assert.equal(captured[0].options.hostname, 'api.x.ai');
+  assert.equal(captured[0].body.stream, true);
+  assert.equal(streamed.text, '{"ok":true}');
+  assert.deepEqual(streamed.usage, { input_tokens: 14, output_tokens: 5, reasoning_tokens: 2 });
+}
+
+// Anthropic SSE streaming
+{
+  const { httpsRequestFn, captured } = makeHttpsRequestMock({
+    chunks: [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":30}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\\"ok\\":"}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"true}"}}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ],
+  });
+  const streamed = await invokeProvider({ ...packet, provider: 'anthropic', model: 'claude-sonnet-5', settings: { max_tokens: 16384 } }, {
+    env: { [envKey('ANTHROPIC')]: 'synthetic-anthropic' },
+    httpsRequestFn,
+  });
+  assert.equal(captured[0].options.hostname, 'api.anthropic.com');
+  assert.equal(captured[0].body.stream, true);
+  assert.equal(streamed.text, '{"ok":true}');
+  assert.deepEqual(streamed.usage, { input_tokens: 30, output_tokens: 7 });
+}
+
+// Google Gemini SSE streaming (:streamGenerateContent?alt=sse)
+{
+  const { httpsRequestFn, captured } = makeHttpsRequestMock({
+    chunks: [
+      'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"internal thinking"},{"text":"{\\"ok\\":"}]}}]}\n\n',
+      'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"true}"}]}}],"usageMetadata":{"promptTokenCount":18,"candidatesTokenCount":6,"thoughtsTokenCount":4}}\n\n',
+    ],
+  });
+  const streamed = await invokeProvider({ ...packet, provider: 'google', model: 'gemini-4-carbon', settings: { max_tokens: 32768, reasoning_effort: 'low' } }, {
+    env: { [envKey('GEMINI')]: 'synthetic-gemini' },
+    httpsRequestFn,
+  });
+  assert.equal(captured[0].options.hostname, 'generativelanguage.googleapis.com');
+  assert.equal(captured[0].options.path, '/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse');
+  assert.equal(streamed.text, '{"ok":true}');
+  assert.deepEqual(streamed.usage, { input_tokens: 18, output_tokens: 6, reasoning_tokens: 4 });
+}
+
+// Empty completed stream produces INCOMPLETE_RESPONSE / EMPTY_MODEL_OUTPUT (distinct from DLP rejection).
+{
+  const { httpsRequestFn } = makeHttpsRequestMock({
+    chunks: [
+      'data: {"choices":[{"delta":{"content":"   "},"finish_reason":"stop"}]}\n\n',
+      'data: [DONE]\n\n',
+    ],
+  });
+  await assert.rejects(
+    invokeProvider(packet, { env: { [envKey('XAI')]: 'synthetic-xai' }, httpsRequestFn }),
+    error => error?.code === 'INCOMPLETE_RESPONSE' && error?.terminationReason === 'EMPTY_MODEL_OUTPUT',
+  );
+}
+
+// Google SSE MAX_TOKENS preserves usage diagnostics.
+{
+  const { httpsRequestFn } = makeHttpsRequestMock({
+    chunks: [
+      'data: {"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"{\\"partial\\":"}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":32768,"thoughtsTokenCount":20000}}\n\n',
+    ],
+  });
+  await assert.rejects(
+    invokeProvider({ ...packet, provider: 'google', model: 'gemini-4-carbon', settings: { max_tokens: 32768, reasoning_effort: 'low' } }, {
+      env: { [envKey('GEMINI')]: 'synthetic-gemini' },
+      httpsRequestFn,
+    }),
+    error => error?.code === 'INCOMPLETE_RESPONSE'
+      && error?.terminationReason === 'MAX_OUTPUT_TOKENS'
+      && error?.usage?.reasoning_tokens === 20000,
+  );
+}
 
 console.log('provider invocation behavioral tests passed');
