@@ -87,7 +87,8 @@
     "preview": "vite preview",
     "start": "node server.js",
     "test:lz-retrieval-and-table-evidence": "node scripts/test-lz-retrieval-and-table-evidence.mjs",
-    "test:lz-simulation-pipeline": "node scripts/test-lz-simulation-pipeline.mjs"
+    "test:lz-simulation-pipeline": "node scripts/test-lz-simulation-pipeline.mjs",
+    "test:lz-workspace-ui": "node scripts/test-lz-workspace-ui.mjs"
   },
   "engines": {
     "node": ">=20"

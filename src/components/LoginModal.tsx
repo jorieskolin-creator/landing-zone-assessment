@@ -44,42 +44,36 @@ export const LoginModal: React.FC<LoginModalProps> = ({ open, onClose, onSuccess
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md mx-4 rounded-2xl border border-slate-700 bg-slate-900 p-8 shadow-2xl"
+        role="dialog"
+        aria-labelledby="assessment-sign-in-title"
+        className="lz-meta mx-4 w-full max-w-sm text-[var(--lz-ink)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-xl font-bold text-white mb-2">Unlock assessment</h2>
-        <p className="text-sm text-slate-400 mb-6">
-          The assessment runs against paid AI APIs. Enter the access password to continue.
+        <h2 id="assessment-sign-in-title">Sign in to run assessments</h2>
+        <p className="lz-section-help">
+          Enter the access password. Assessment runs use configured model providers.
         </p>
         <form onSubmit={submit}>
+          <label className="lz-field-label" htmlFor="assessment-access-password">Access password</label>
           <input
+            id="assessment-access-password"
             ref={inputRef}
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
             autoComplete="current-password"
-            className="w-full px-4 py-3 rounded-lg bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+            className="lz-field-input"
             disabled={busy}
           />
           {error && (
-            <div className="mt-3 text-sm text-rose-400">{error}</div>
+            <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>
           )}
-          <div className="mt-6 flex gap-3 justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg text-slate-300 hover:text-white"
-              disabled={busy}
-            >
+          <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={onClose} className="lz-btn" disabled={busy}>
               Cancel
             </button>
-            <button
-              type="submit"
-              disabled={busy || !password}
-              className="px-5 py-2 rounded-lg font-semibold text-slate-900 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {busy ? 'Signing in…' : 'Unlock'}
+            <button type="submit" disabled={busy || !password} className="lz-btn lz-btn-primary">
+              {busy ? 'Signing in…' : 'Sign in'}
             </button>
           </div>
         </form>

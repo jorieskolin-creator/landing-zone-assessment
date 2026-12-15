@@ -59,12 +59,6 @@ assert.equal("providers" in session, false);
 assert.equal("inventory_exports_included" in session, false);
 assert.ok(workshopSessionHasContent(session));
 
-const hero = await readFile(new URL("../src/components/IntakeHero.tsx", import.meta.url), "utf8");
-assert.match(hero, /Landing Zone Engine · Forensic assessment/);
-assert.match(hero, /Interview observation → Evidence lead → Evidence acquisition → Landing Zone Engine verification/);
-assert.match(hero, /Live inventory here means file-set exports/);
-assert.doesNotMatch(hero, /30 maturity vectors/);
-
 const types = await readFile(new URL("../src/types.ts", import.meta.url), "utf8");
 assert.match(types, /lz_engine_workshop_session\?:/);
 assert.match(types, /scope\/workshopSession/);

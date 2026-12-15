@@ -20,6 +20,7 @@ import { LoginModal } from './components/LoginModal';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { Step0ScopeForm } from './components/Step0ScopeForm';
 import { IntakeHero } from './components/IntakeHero';
+import { GoldenSampleView } from './components/GoldenSampleView';
 import { checkSession, logout } from './services/authService';
 import { acknowledgeRun, AnalysisRecoveryUnavailableError, assessmentRunErrorMessage, deleteRun, getRun, isRunExpired } from './services/runLifecycleService';
 import { recoverCheckpointResult } from './services/checkpointRecoveryService';
@@ -197,10 +198,10 @@ const PrivacyProtocolCard = () => (
     </div>
     <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
       {[
-        { icon: 'M13 10V3L4 14h7v7l9-11h-7z', title: "Browser Parsing", desc: "Files parsed on this device" },
-        { icon: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z', title: "Provider Processing", desc: "Parsed content sent to configured LLMs" },
-        { icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z', title: "Session Recovery", desc: "Report saved in this browser tab" },
-        { icon: 'M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88', title: "Deterministic Privacy", desc: "Complete acquired content checked before AI" }
+        { icon: 'M13 10V3L4 14h7v7l9-11h-7z', title: "Local parsing", desc: "Files are parsed in your browser" },
+        { icon: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z', title: "Model processing", desc: "Approved text is sent to configured model providers" },
+        { icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z', title: "Report recovery", desc: "Completed reports can be recovered in this tab" },
+        { icon: 'M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88', title: "Privacy checks", desc: "Extracted content is screened before model processing" }
       ].map((item, idx) => (
         <div key={idx} className="bg-[var(--lz-soft)] p-4 rounded-[18px] border border-[var(--lz-line)] flex items-center gap-4">
           <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center text-[var(--lz-muted)] border border-[var(--lz-line)]">
@@ -214,7 +215,7 @@ const PrivacyProtocolCard = () => (
       ))}
     </div>
     <p className="mt-5 text-center text-[11px] leading-relaxed text-[var(--lz-muted)] max-w-4xl mx-auto">
-      Files, full tables, images and sparse PDF pages are processed locally. Images and sparse pages use local OCR; OCR does not interpret graph structure or other non-text visual semantics, which remain explicitly withheld. Deterministic privacy controls scan and redact acquired content before governed packets are assembled. The first generative-model call occurs only after that boundary passes. Provider retention depends on the configured account terms. Canonical governed packet bodies remain temporarily in PostgreSQL, while accepted analysis checkpoints may remain temporarily in Redis for interruption recovery. Packet bodies and Redis transient content are deleted after the browser acknowledges final report delivery, on explicit deletion, or at expiry; content-free PostgreSQL metadata and hashes remain for audit retention.
+      The browser uses local OCR to read text in images and sparse PDF pages. OCR does not interpret diagram structure. Privacy checks screen and redact extracted content before it is sent to model providers. Provider retention depends on the configured account terms. The service temporarily stores evidence packets and checkpoints for recovery. Temporary content is removed after delivery is acknowledged, on run deletion, or at expiry; content-free audit metadata is retained.
     </p>
   </div>
 );
@@ -501,7 +502,7 @@ const App: React.FC = () => {
   const [completedDomains, setCompletedDomains] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [newAnalysis, setNewAnalysis] = useState<{ runId: string; simulation?: SimulationAnalysisInput } | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'audit' | 'strategy' | 'reference'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'audit' | 'strategy' | 'reference' | 'golden-sample'>('overview');
   const [viewMode, setViewMode] = useState<'dashboard' | 'report'>('dashboard');
   const [scanResult, setScanResult] = useState<ScanResult>({ score: 0, status: 'Insufficient', message: 'Waiting...', details: [], canRun: false });
   const [authenticated, setAuthenticated] = useState(false);
@@ -549,6 +550,7 @@ const App: React.FC = () => {
     source: SavedAssessmentMeta['source'] = 'completed_assessment'
   ) => {
     setSafeRecoveryResult(null);
+    setActiveTab('overview');
     setResult(prepareResultForDisplay(next, source));
   };
 
@@ -1258,6 +1260,7 @@ const App: React.FC = () => {
   };
 
   const showReference = !result && activeTab === 'reference';
+  const showGoldenSample = !result && activeTab === 'golden-sample';
 
   if (safeRecoveryResult) {
     const savedAt = safeRecoveryMeta?.savedAt ? new Date(safeRecoveryMeta.savedAt).toLocaleString() : 'this browser session';
@@ -1377,47 +1380,29 @@ const App: React.FC = () => {
       onClearSaved={clearSavedAssessmentAndRestart}
       onError={recordUiCrash}
     >
-    <div className={result
-      ? "min-h-screen font-sans relative overflow-x-hidden selection:bg-emerald-500/30 selection:text-white flex flex-col"
-      : "lz-intake min-h-screen font-sans relative overflow-x-hidden flex flex-col"
-    }>
-      <header className={result
-        ? "sticky top-0 z-50 glass-panel border-b border-white/5 transition-all duration-300 backdrop-blur-xl"
-        : "lz-toolbar sticky top-0 z-50 transition-all duration-300"
-      }>
-        <div className="max-w-7xl mx-auto px-6 py-4 flex justify-between items-center">
-          <div className="flex items-center gap-3 cursor-pointer group" onClick={() => setActiveTab('overview')}>
-            <div className={result
-              ? "w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 border border-white/10 flex items-center justify-center font-bold text-white shadow-lg shadow-emerald-900/20 text-sm transition-all duration-300 group-hover:scale-105"
-              : "w-10 h-10 rounded-[12px] bg-[var(--lz-ink)] text-white flex items-center justify-center font-bold text-sm"
-            }>
-              LZ
-            </div>
-            <div className="leading-tight">
-              <h1 className={result
-                ? "text-lg font-display font-bold tracking-tight text-white group-hover:text-emerald-400 transition-colors"
-                : "text-lg font-display font-bold tracking-tight text-[var(--lz-ink)]"
-              }>Landing Zone Engine</h1>
-              <span className={result
-                ? "text-[10px] uppercase tracking-widest text-emerald-200 font-semibold group-hover:text-white transition-colors"
-                : "text-[10px] uppercase tracking-widest text-[var(--lz-blue)] font-semibold"
-              }>Landing Zone Engine v.2.0.0</span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className={result
-              ? "hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-950/30 border border-emerald-900/50 shadow-sm"
-              : "hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--lz-line)] bg-[var(--lz-soft)]"
-            }>
-              <span className="relative flex h-2 w-2">
-                <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${result ? "bg-emerald-400" : "bg-[var(--lz-blue2)]"}`}></span>
-                <span className={`relative inline-flex rounded-full h-2 w-2 ${result ? "bg-emerald-500" : "bg-[var(--lz-blue)]"}`}></span>
-              </span>
-              <span className={`text-[10px] font-bold uppercase tracking-widest ${result ? "text-emerald-400" : "text-[var(--lz-blue)]"}`}>System Online</span>
-            </div>
-
+    <div className={`lz-theme relative flex min-h-screen flex-col overflow-x-clip font-sans ${result ? 'bg-slate-900' : 'bg-[var(--lz-canvas)] text-[var(--lz-ink)]'}`}>
+      <header className="lz-toolbar sticky top-0 z-40">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <button type="button" onClick={() => setActiveTab('overview')} className="flex items-center gap-3 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--lz-forest)]">
+            <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--lz-forest)] text-sm font-black text-[var(--lz-lime)]">LZ</span>
+            <span className="text-sm font-bold tracking-tight">Landing Zone Assessment</span>
+          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {!result && (
+              <nav aria-label="Assessment workspace" className="flex flex-wrap gap-2">
+                {([
+                  ['overview', 'Assessment'],
+                  ['reference', 'Criteria'],
+                  ['golden-sample', 'Golden Sample'],
+                ] as const).map(([id, label]) => (
+                  <button key={id} type="button" className="lz-btn" disabled={loading} aria-current={activeTab === id ? 'page' : undefined} onClick={() => setActiveTab(id)}>
+                    {label}
+                  </button>
+                ))}
+              </nav>
+            )}
             <button
+              type="button"
               onClick={async () => {
                 if (authenticated) {
                   await logout();
@@ -1427,33 +1412,13 @@ const App: React.FC = () => {
                   setShowLogin(true);
                 }
               }}
-              className={result
-                ? `hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full border text-[10px] font-bold uppercase tracking-widest transition-colors ${
-                    authenticated
-                      ? 'bg-emerald-950/30 border-emerald-900/50 text-emerald-400 hover:text-white hover:border-emerald-500'
-                      : 'bg-slate-900/50 border-slate-700 text-slate-400 hover:text-white hover:border-amber-500'
-                  }`
-                : "lz-btn hidden md:flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest"
-              }
-              title={authenticated ? 'Click to log out' : 'Click to log in'}
+              className="lz-btn"
             >
-              <span>{authenticated ? '🔓' : '🔒'}</span>
-              <span>{authenticated ? 'Unlocked' : 'Locked'}</span>
+              {authenticated ? 'Sign out' : 'Sign in'}
             </button>
-
-            {!result && (
-              <button onClick={() => setActiveTab(activeTab === 'reference' ? 'overview' : 'reference')} className="lz-btn text-xs font-bold uppercase tracking-widest">
-                {activeTab === 'reference' ? 'Close Reference' : 'View Criteria'}
-              </button>
-            )}
-
             {(result || files.length > 0 || lockedScope) && (
-              <button onClick={reset} disabled={loading} className={result
-                ? `text-sm font-bold transition-all duration-300 flex items-center gap-2 group px-4 py-2 rounded-full border shadow-lg ${loading ? 'bg-slate-800 border-slate-700 text-slate-500 cursor-not-allowed' : 'bg-white text-slate-900 border-white hover:border-rose-500 hover:bg-rose-500 hover:text-white hover:shadow-rose-500/40'}`
-                : "lz-btn text-sm font-bold flex items-center gap-2 disabled:opacity-50"
-              }>
-                <span className={`transition-transform duration-500 ${!loading && 'group-hover:-rotate-180'}`}>&#8635;</span>
-                {loading ? 'Analyzing...' : 'Reset Session'}
+              <button type="button" onClick={reset} disabled={loading || parsing} className="lz-btn">
+                {result ? 'New assessment' : 'Reset assessment'}
               </button>
             )}
           </div>
@@ -1486,9 +1451,9 @@ const App: React.FC = () => {
         </div>
       )}
 
-      <main className="max-w-7xl mx-auto px-6 pt-12 flex-grow w-full relative z-20">
-        {!result && !showReference && (
-          <div className="max-w-5xl mx-auto mt-8 transition-all duration-500 ease-in-out animate-fade-in-up">
+      <main className="relative z-20 mx-auto w-full max-w-7xl flex-grow px-4 pt-6 sm:px-6 sm:pt-10">
+        {!result && (
+          <div hidden={showReference || showGoldenSample} className="mx-auto max-w-5xl">
             {!loading ? (
               <>
                 <IntakeHero loading={loading || parsing} onSimulate={handleEngineSimulation} />
@@ -1506,10 +1471,14 @@ const App: React.FC = () => {
                   onUnlock={() => setLockedScope(null)}
                 />
 
-                <div className={`lz-meta relative overflow-hidden group transition-all duration-500 ${!lockedScope ? 'opacity-60' : files.length >= MIN_FILES ? 'border-[var(--lz-blue2)]' : ''}`}>
-                  <div className="p-10 min-h-[320px] flex flex-col relative">
+                <section className="lz-meta" aria-labelledby="evidence-intake-title">
+                  <h2 id="evidence-intake-title">2. Add evidence</h2>
+                  <p className="lz-section-help">
+                    {lockedScope ? 'Add inventory exports and supporting documents for the locked scope. Workshop observations can guide what to collect; they do not replace source evidence.' : 'Lock Step 0 first to add evidence for the assessment.'}
+                  </p>
+                  <div>
                     {files.length > 0 ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-20">
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         {files.map((file) => (
                           <div key={file.id} className={`bg-[var(--lz-soft)] p-5 rounded-[18px] border flex items-center justify-between group/file transition-all animate-fade-in ${file.scan?.status === 'Insufficient' ? 'border-rose-300' : 'border-[var(--lz-line)]'}`}>
                             <div className="flex items-center gap-4 overflow-hidden">
@@ -1557,7 +1526,7 @@ const App: React.FC = () => {
                                 )}
                               </div>
                             </div>
-                            <button onClick={() => removeFile(file.id)} className="p-2 text-[var(--lz-muted)] hover:text-rose-600 transition-colors rounded-full hover:bg-rose-50">&times;</button>
+                            <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)} className="p-2 text-[var(--lz-muted)] hover:text-rose-600 transition-colors rounded-full hover:bg-rose-50">&times;</button>
                           </div>
                         ))}
                         {parsing && (
@@ -1567,35 +1536,23 @@ const App: React.FC = () => {
                         )}
                       </div>
                     ) : (
-                      <div onClick={() => lockedScope && fileInputRef.current?.click()} className={`flex-1 flex flex-col items-center justify-center text-[var(--lz-muted)] border-2 border-dashed border-[var(--lz-line)] rounded-[22px] bg-[var(--lz-soft)] py-16 transition-all duration-300 group/drop relative overflow-hidden ${lockedScope ? 'hover:border-[var(--lz-blue2)] cursor-pointer' : 'cursor-not-allowed'}`}>
-                        <div className="w-24 h-24 rounded-full bg-white border-4 border-[var(--lz-line)] flex items-center justify-center mb-6 z-10 relative">
-                          <svg className="w-10 h-10 text-[var(--lz-muted)] group-hover/drop:text-[var(--lz-blue)] transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" /></svg>
-                        </div>
-                        <h3 className="text-xl font-display font-bold text-[var(--lz-ink)] mb-2 z-10">{lockedScope ? 'Drop landing-zone evidence' : 'Lock Step 0 before intake'}</h3>
-                        <p className="text-sm font-medium text-[var(--lz-ink2)] z-10 text-center max-w-md">
-                          {lockedScope
-                            ? 'Upload exports, questionnaires, architecture notes, or pasted text for the locked estate. The engine never talks to live cloud APIs.'
-                            : 'Name the estate, providers, roots, and design areas A–H before files can be scored.'}
+                      <div className="rounded-xl border border-dashed border-[var(--lz-blue2)] bg-[var(--lz-intake)] p-5 text-center sm:p-8">
+                        <p className="font-bold text-[var(--lz-ink)]">No evidence files added</p>
+                        <p className="mt-1 text-sm text-[var(--lz-ink2)]">
+                          PDF, HTML, CSV, TSV, XLSX, JSON, PNG, JPEG or WebP
                         </p>
-                        <div className="z-10 mt-4 flex flex-wrap justify-center gap-1.5 max-w-md">
-                          {['PDF', 'HTML', 'CSV', 'TSV', 'XLSX', 'PNG/JPEG', 'JSON'].map(fmt => (
-                            <span key={fmt} className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md bg-white border border-[var(--lz-line)] text-[var(--lz-ink2)]">
-                              {fmt}
-                            </span>
-                          ))}
-                        </div>
-                        <p className="z-10 text-xs text-[var(--lz-muted)] mt-3 text-center max-w-md">
-                          {MAX_TOTAL_UPLOAD_MB} MB total set · {MIN_FILES}–{MAX_FILES} artifacts · PDFs parsed as extracted text up to 100 pages
+                        <p className="mt-2 text-xs text-[var(--lz-muted)]">
+                          {MIN_FILES}–{MAX_FILES} files · {MAX_TOTAL_UPLOAD_MB} MB total · text extraction up to 100 pages per PDF
                         </p>
                       </div>
                     )}
+                    {parsing && files.length === 0 && <p role="status" className="mt-3 text-sm text-[var(--lz-muted)]">Reading evidence files…</p>}
                   </div>
 
-                  <div className="flex justify-between items-center px-8 py-5 relative z-10 border-t border-[var(--lz-line)]">
-                    <div className="flex items-center gap-4">
-                      <button onClick={() => fileInputRef.current?.click()} disabled={files.length >= MAX_FILES || !lockedScope} className="lz-btn flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 6v6m0 0v6m0-6h6m-6 0H6" /></svg>
-                        Add Files (PDF, HTML, CSV, TSV, XLSX, images, JSON)
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--lz-line)] pt-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={() => fileInputRef.current?.click()} disabled={parsing || files.length >= MAX_FILES || !lockedScope} className="lz-btn">
+                        Add files
                       </button>
                       <label
                         title="Uses the deeper synthesis route for roadmap reasoning. It can be slower and is also selected automatically for assessments that meet escalation rules."
@@ -1610,21 +1567,17 @@ const App: React.FC = () => {
                         <span className="font-bold">Deep analysis</span>
                       </label>
                     </div>
-                    <input type="file" ref={fileInputRef} onChange={handleFileSelect} className="hidden" accept=".pdf,.html,.csv,.tsv,.xlsx,.png,.jpg,.jpeg,.webp,.json,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/webp" multiple disabled={!lockedScope} />
-                    <button onClick={handleAnalyze} disabled={!lockedScope || !scanResult.canRun || files.length < MIN_FILES || files.length > MAX_FILES} className={`lz-btn lz-btn-primary px-8 py-3 rounded-[11px] flex items-center gap-3 ${!lockedScope || !scanResult.canRun || files.length < MIN_FILES || files.length > MAX_FILES ? 'opacity-45 cursor-not-allowed' : ''}`}>
-                      {!lockedScope ? (
-                        <span>Lock Step 0 first</span>
-                      ) : !scanResult.canRun || files.length < MIN_FILES || files.length > MAX_FILES ? (
-                        <span>{files.length < MIN_FILES ? `Add ${MIN_FILES - files.length} more files` : files.length > MAX_FILES ? "Limit Exceeded" : "Checks Failed"}</span>
-                      ) : (
-                        <>
-                          <span>Run Landing Zone Assessment</span>
-                          <svg className="w-5 h-5 opacity-80" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M14 5l7 7m0 0l-7 7m7-7H3" /></svg>
-                        </>
-                      )}
+                    <input type="file" ref={fileInputRef} onChange={handleFileSelect} className="hidden" accept=".pdf,.html,.csv,.tsv,.xlsx,.png,.jpg,.jpeg,.webp,.json,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/webp" multiple disabled={parsing || !lockedScope} />
+                    <button type="button" onClick={handleAnalyze} disabled={parsing || !lockedScope || !scanResult.canRun || files.length < MIN_FILES || files.length > MAX_FILES} className="lz-btn lz-btn-primary">
+                      {parsing ? 'Reading files…'
+                        : !lockedScope ? 'Lock Step 0 first'
+                        : files.length < MIN_FILES ? `Add ${MIN_FILES - files.length} more ${MIN_FILES - files.length === 1 ? 'file' : 'files'}`
+                        : files.length > MAX_FILES ? 'File limit exceeded'
+                        : !scanResult.canRun ? 'Review evidence files'
+                        : 'Run assessment'}
                     </button>
                   </div>
-                </div>
+                </section>
 
                 <PrivacyProtocolCard />
                 {error && (
@@ -1660,7 +1613,7 @@ const App: React.FC = () => {
                 {[
                   { id: 'overview', label: 'Summary & Diagnosis' },
                   { id: 'audit', label: 'Forensic Audit' },
-                  { id: 'strategy', label: 'Optimization Roadmap' }
+                  { id: 'strategy', label: 'Remediation Roadmap' }
                 ].map(tab => (
                   <button key={tab.id} onClick={() => setActiveTab(tab.id as any)} className={`px-8 py-3 rounded-xl text-sm font-bold transition-all duration-300 ${activeTab === tab.id ? 'bg-white text-slate-900 shadow-lg' : 'text-slate-400 hover:text-white hover:bg-white/5'}`}>{tab.label}</button>
                 ))}
@@ -1968,60 +1921,21 @@ const App: React.FC = () => {
         )}
 
         {showReference && (
-          <div className="mt-8 mb-20">
+          <div className="mx-auto mb-12 max-w-5xl">
             <ReferenceLibrary />
+          </div>
+        )}
+        {showGoldenSample && (
+          <div className="mx-auto mb-12 max-w-5xl">
+            <GoldenSampleView />
           </div>
         )}
       </main>
 
-      <footer className={result
-        ? "border-t border-white/5 bg-slate-900/50 backdrop-blur-md mt-auto relative z-10"
-        : "border-t border-[var(--lz-line)] bg-white mt-auto relative z-10"
-      }>
-        <div className="max-w-7xl mx-auto px-6 py-12 grid grid-cols-1 md:grid-cols-3 gap-8 items-center text-center md:text-left">
-          <div className="space-y-4">
-            <div className="flex items-center justify-center md:justify-start gap-3 opacity-80 hover:opacity-100 transition-opacity">
-              <div className={result ? "w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center font-bold text-white text-sm" : "w-8 h-8 rounded-[10px] bg-[var(--lz-ink)] text-white flex items-center justify-center font-bold text-sm"}>LZ</div>
-              <span className={result ? "font-display font-bold text-slate-300" : "font-display font-bold text-[var(--lz-ink)]"}>Landing Zone Assessment</span>
-            </div>
-            <p className={result ? "text-xs text-slate-400 leading-relaxed max-w-xs mx-auto md:mx-0" : "text-xs text-[var(--lz-muted)] leading-relaxed max-w-xs mx-auto md:mx-0"}>
-              Landing Zone Engine v.2.0.0<br />Governed multi-stage architecture
-            </p>
-          </div>
-
-          <div className="flex justify-center">
-            <a href="https://www.linkedin.com/in/jori-santeri-eskolin-571055312/" target="_blank" rel="noopener noreferrer" className={result
-              ? "group flex items-center gap-3 p-4 rounded-2xl bg-slate-800/50 border border-white/5 hover:border-emerald-500/50 hover:shadow-[0_0_20px_rgba(16,185,129,0.1)] transition-all duration-300"
-              : "group flex items-center gap-3 p-4 rounded-[18px] bg-[var(--lz-soft)] border border-[var(--lz-line)] hover:border-[var(--lz-blue2)] transition-all duration-300"
-            }>
-              <div className={result
-                ? "w-10 h-10 rounded-full bg-slate-900 flex items-center justify-center text-slate-500 group-hover:bg-[#0077b5] group-hover:text-white transition-colors border border-white/5"
-                : "w-10 h-10 rounded-full bg-white flex items-center justify-center text-[var(--lz-muted)] group-hover:bg-[#0077b5] group-hover:text-white transition-colors border border-[var(--lz-line)]"
-              }>
-                <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z"/></svg>
-              </div>
-              <div className="text-left">
-                <span className={result
-                  ? "block text-[10px] font-bold uppercase tracking-widest text-slate-500 group-hover:text-emerald-400 transition-colors"
-                  : "block text-[10px] font-bold uppercase tracking-widest text-[var(--lz-muted)] group-hover:text-[var(--lz-blue)] transition-colors"
-                }>Architect</span>
-                <span className={result
-                  ? "text-sm font-bold text-slate-300 group-hover:text-white"
-                  : "text-sm font-bold text-[var(--lz-ink)] group-hover:text-[var(--lz-blue)]"
-                }>Strategic Architecture by Jori Santeri Eskolin</span>
-              </div>
-            </a>
-          </div>
-
-          <div className="flex flex-col items-center md:items-end gap-3">
-            <div className={result
-              ? "flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/40 border border-emerald-900/60 text-[10px] font-bold text-emerald-400 uppercase tracking-widest cursor-default"
-              : "flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--lz-soft)] border border-[var(--lz-line)] text-[10px] font-bold text-[var(--lz-blue)] uppercase tracking-widest cursor-default"
-            }>
-              <span className={result ? "w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.8)]" : "w-1.5 h-1.5 rounded-full bg-[var(--lz-blue)]"}></span>
-              Provider-Backed Processing
-            </div>
-          </div>
+      <footer className="mt-auto border-t border-[var(--lz-line)] bg-[var(--lz-surface)]">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-sm sm:px-6">
+          <p className="font-semibold text-[var(--lz-ink)]">Landing Zone Assessment Engine</p>
+          <p className="text-[var(--lz-muted)]">File-based evidence · No live cloud collection</p>
         </div>
       </footer>
 

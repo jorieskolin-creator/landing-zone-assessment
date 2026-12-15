@@ -26,7 +26,7 @@ assert.doesNotMatch(loadingComponent, /Claude|GPT|Sonnet|Opus|model/i);
 assert.doesNotMatch(app, /Claude|GPT|Sonnet|Opus/);
 assert.doesNotMatch(intakeHero, /Claude|GPT|Sonnet|Opus/);
 assert.doesNotMatch(app, /Assessment Suite v1\.0/);
-assert.equal((app.match(/Landing Zone Engine v\.2\.0\.0/g) || []).length, 2, 'header and footer should use the current product version');
+assert.match(report, /Landing Zone Assessment Engine v\.\{result\.meta\.engine_version\}/, 'the report identifies the version that generated the assessment');
 assert.match(intakeHero, /href="\/Landing_Zone_Assessment_Summary_Report.html"/);
 assert.match(intakeHero, /href="\/Landing_Zone_Assessment_Master_Data_Report.html"/);
 assert.doesNotMatch(report, /Model routing mode:|Models:/);
