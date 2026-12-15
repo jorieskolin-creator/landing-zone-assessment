@@ -38,7 +38,7 @@ const serviceSource = (await readFile(new URL('../src/services/semanticGapRetrie
   .replace("'../domain-packs/landing-zone/coverage'", "'./coverage.mjs'")
   .replace("'./sourceRegistryService'", "'./sourceRegistryService.mjs'");
 await writeFile(join(dir, 'semanticGapRetrievalService.mjs'), compile(serviceSource));
-const { expandWeakEvidencePacket } = await import(`file://${join(dir, 'semanticGapRetrievalService.mjs')}`);
+const { applyPreAuditCatalogGapExpansion, expandWeakEvidencePacket } = await import(`file://${join(dir, 'semanticGapRetrievalService.mjs')}`);
 
 const packet = {
   domain_id: 'D', title: 'D', text: 'baseline', images: [],
@@ -87,5 +87,19 @@ const generated = expandWeakEvidencePacket({
 assert.equal(generated.trace.strategy, 'generative_semantic_expansion');
 assert.equal(generated.trace.gap_analysis_model, 'test-workhorse');
 assert.deepEqual(generated.trace.selected_chunk_ids, ['c2']);
+
+// Pre-audit catalog gap expansion admits corroborated multi-hit chunks and rejects single-word noise.
+const preAuditRegistry = {
+  chunks: [
+    ...registry.chunks,
+    { chunk_id: 'c4', source_id: 's1', type: 'text', text: 'Only mentions ingress once in an unrelated checklist.' },
+  ],
+};
+const corroborated = applyPreAuditCatalogGapExpansion({
+  registry: preAuditRegistry,
+  packet,
+  proposedTerms: ['central inspection', 'firewall policy', 'ingress'],
+});
+assert.deepEqual(corroborated.selected_chunk_ids, ['c2'], 'pre-audit gap expansion must admit corroborated chunks and skip single-word noise');
 
 console.log('semantic gap retrieval tests passed');

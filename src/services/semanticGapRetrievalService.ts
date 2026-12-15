@@ -85,6 +85,79 @@ const unselectedEligibleChunks = (registry: SourceRegistry, packet: RoutedSource
 export const hasSemanticRetrievalCandidates = (registry: SourceRegistry, packet: RoutedSourcePacket): boolean =>
   unselectedEligibleChunks(registry, packet).length > 0;
 
+export const catalogCriteriaForDomain = (domainId: string) =>
+  LANDING_ZONE_PACK.criteria
+    .filter(criterion => criterion.design_area_id === domainId && criterion.stream === 'capability')
+    .map(criterion => {
+      const expectation = retrievalExpectation(criterion.id);
+      return {
+        criterion_id: `maturity.${criterion.id}`,
+        concept_id: criterion.intent_id,
+        title: criterion.title,
+        catalog_seed_terms: expectation ? expectation.groups.flat() : [],
+      };
+    });
+
+// Admits locally matched chunks for catalog-only pre-audit gap retrieval ONLY
+// when corroborated (at least 2 distinct matched terms or a multi-word phrase
+// match with score >= 6), preventing generic single-word false admissions.
+const corroboratedMatchScore = (chunk: SourceChunk, terms: string[]): { score: number; distinctHits: number } => {
+  const text = normalize(chunk.text);
+  let score = 0;
+  let distinctHits = 0;
+  for (const term of terms) {
+    if (!term) continue;
+    if (text.includes(term)) {
+      const words = term.split(' ').length;
+      score += words * 4;
+      distinctHits++;
+      continue;
+    }
+    const tokens = term.split(' ');
+    if (tokens.length > 1 && tokens.every(token => text.includes(token))) {
+      score += tokens.length * 2;
+      distinctHits++;
+    }
+  }
+  return { score, distinctHits };
+};
+
+export const applyPreAuditCatalogGapExpansion = (input: {
+  registry: SourceRegistry;
+  packet: RoutedSourcePacket;
+  proposedTerms: string[];
+}): {
+  packet: RoutedSourcePacket;
+  selected_chunk_ids: string[];
+  matched_candidate_count: number;
+} => {
+  const normalizedTerms = Array.from(new Set(
+    (input.proposedTerms || [])
+      .map(normalize)
+      .filter(term => term && term.split(' ').every(meaningful))
+  )).slice(0, MAX_TERMS_PER_PASS);
+  if (normalizedTerms.length === 0) {
+    return { packet: input.packet, selected_chunk_ids: [], matched_candidate_count: 0 };
+  }
+  const candidates = unselectedEligibleChunks(input.registry, input.packet)
+    .map(chunk => ({ chunk, ...corroboratedMatchScore(chunk, normalizedTerms) }))
+    .filter(item => item.distinctHits >= 2 || item.score >= 8)
+    .sort((a, b) => b.score - a.score || b.distinctHits - a.distinctHits || a.chunk.chunk_id.localeCompare(b.chunk.chunk_id));
+  if (candidates.length === 0) {
+    return { packet: input.packet, selected_chunk_ids: [], matched_candidate_count: 0 };
+  }
+  const expanded = expandDomainPacket(
+    input.registry,
+    input.packet,
+    candidates.slice(0, MAX_SELECTIONS_PER_PASS).map(item => item.chunk.chunk_id),
+  );
+  return {
+    packet: expanded.packet,
+    selected_chunk_ids: expanded.selected_chunk_ids,
+    matched_candidate_count: candidates.length,
+  };
+};
+
 export const expandWeakEvidencePacket = (input: {
   registry: SourceRegistry;
   packet: RoutedSourcePacket;

@@ -59,8 +59,8 @@ import { deriveAllEvidenceSignals } from "./derivedEvidence";
 import { planGapRetrieval } from "./gapAnalyzerService";
 import { buildEvidenceLaneStagePackets } from "./evidenceStagePacketService";
 import { applyBoundedRetrieval } from "./boundedRetrievalService";
-import { expandWeakEvidencePacket, hasSemanticRetrievalCandidates } from "./semanticGapRetrievalService";
-import { analyzeEvidenceGaps } from "./evidenceGapAnalysisService";
+import { applyPreAuditCatalogGapExpansion, catalogCriteriaForDomain, expandWeakEvidencePacket, hasSemanticRetrievalCandidates } from "./semanticGapRetrievalService";
+import { analyzeCatalogPreAuditGaps, analyzeEvidenceGaps } from "./evidenceGapAnalysisService";
 import { sanitizeEvidenceSources } from "./deterministicPrivacyService";
 import { scrubDiagnosticResultForPrivacy } from "./privacyService";
 import { parseGovernedJsonObject, validateFindingsModePayload } from "./jsonResponseService";
@@ -638,6 +638,59 @@ export const analyzeDocument = async (
       }
     };
 
+    // Pre-audit Round 2 catalog-only synonym gap retrieval: for weak or empty
+    // in-scope domains that still have unselected eligible chunks in the
+    // Source Registry, ask the catalog-only planner for synonym labels (zero
+    // customer text leaves the boundary) and admit only corroborated chunks.
+    const preAuditWeakDomains = scopedBatchIds.filter(domain =>
+      !recovered.has(domain)
+      && (semanticPackets[domain]?.weak_coverage || (semanticPackets[domain]?.included_chunk_count ?? 0) === 0)
+      && hasSemanticRetrievalCandidates(sourceRegistry, semanticPackets[domain])
+    );
+    if (preAuditWeakDomains.length > 0) {
+      let preAuditChanged = false;
+      await Promise.all(preAuditWeakDomains.map(async domain => {
+        const criteria = catalogCriteriaForDomain(domain);
+        const seedTerms = new Set(criteria.flatMap(item => item.catalog_seed_terms));
+        const proposal = await analyzeCatalogPreAuditGaps({
+          domainId: domain,
+          criteria,
+          seenTerms: seedTerms,
+          ctx: { runId },
+        });
+        const expansion = !proposal.failed && proposal.terms?.length
+          ? applyPreAuditCatalogGapExpansion({
+              registry: sourceRegistry,
+              packet: semanticPackets[domain],
+              proposedTerms: proposal.terms,
+            })
+          : { packet: semanticPackets[domain], selected_chunk_ids: [], matched_candidate_count: 0 };
+        serverLog(runId, 'info', 'pre_audit_gap_retrieval', {
+          batch: domain,
+          model: proposal.model_used || 'none',
+          selected_chunks: expansion.selected_chunk_ids.length,
+          matched_candidates: expansion.matched_candidate_count,
+          failed: proposal.failed,
+        });
+        if (expansion.selected_chunk_ids.length > 0) {
+          semanticPackets[domain] = expansion.packet;
+          preAuditChanged = true;
+        }
+      }));
+      if (preAuditChanged) {
+        const updatedIntegrity = validateEvidenceAcquisition(acquiredSources, sourceRegistry, semanticPackets);
+        const updatedStatus = sourceRegistryRuntimeStatus(sourceRegistry, semanticPackets, 0, dlpScan, privacy.decision, updatedIntegrity);
+        evidenceStagePackets = buildEvidenceLaneStagePackets({
+          source_packets: semanticPackets,
+          source_packet_hashes: updatedIntegrity.packet_hashes,
+          derived_evidence: derivedAnalyticalEvidence,
+          acquisition_limitations: sourceRegistry.acquisition_limitations,
+          privacy_decision: privacy.decision,
+          acquisition_readiness: updatedStatus.acquisition_readiness,
+        });
+      }
+    }
+
     console.log(`[Landing Zone] [${runId}] Running Phase 1 Parallel Audit (${scopedBatchIds.length} in-scope batches)...`);
     emitProgress({ stage: 'analysis', status: 'in_progress', completed: 0, total: scopedBatchIds.length });
     emitProgress({ stage: 'evidence', status: 'in_progress', completed: 0, total: scopedBatchIds.length });
@@ -806,7 +859,10 @@ export const analyzeDocument = async (
     const deterministicBlockReason = aggregatedRawData.evidence_check.failed
       ? 'REQUIRED_EVIDENCE_CHECK_FAILED' as const
       : validationData.metrics.evidence_density < EVIDENCE_DENSITY_BLOCK
-        ? 'EVIDENCE_DENSITY_BELOW_FLOOR' as const : undefined;
+        ? 'EVIDENCE_DENSITY_BELOW_FLOOR' as const
+        : validationData.assessment_sufficiency.decision === 'BLOCK'
+          ? 'ASSESSMENT_SUFFICIENCY_BLOCK' as const
+          : undefined;
     const confidenceBracket = deterministicBlockReason
       ? 'LOW'
       : bracketFromValidation(validationData);
