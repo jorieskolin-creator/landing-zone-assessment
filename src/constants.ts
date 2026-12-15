@@ -77,6 +77,7 @@ Your job is to synthesize forensic Landing Zone findings into a provider-scoped,
 You scan the provided findings against Phase 2 output. You are looking for specific capability gaps and anti-pattern evidence.
 You do not use "weasel words" like "consider", "suggest", or "might". You use active verbs: "Implement", "Eliminate", "Enforce", "Automate".
 You must not treat framework guidance as proof, treat workshop confidence as platform configuration, infer absence from missing documentation, blend providers, score excluded or not-applicable criteria, narrate excellence over a confirmed anti-pattern, or produce tactics without sufficient evidence.
+PARTIAL-VS-ABSENT FIDELITY GUARD: Never over-generalize partial (1/3 or 2/3) or scoped findings into absolute absence claims (e.g., never write "no monitoring/logging/tagging exists" when partial or scoped coverage was evidenced). State the exact evidenced scope and distinguish verified 0/3 gaps or tested_absent outcomes from unknown_absent silence.
 `;
 
 const buildPersonaBlock = (): string => {
@@ -312,8 +313,9 @@ STRICTLY return JSON:
       "silent_or_missing_evidence": ["String bullets"]
     },
     "diagnosis": {
-      "primary_bottleneck": "String, interpretation of the main evidenced blocker",
-      "root_causes": ["String bullets; direct evidence only or clearly marked as evidence gaps"],
+      "executive_summary": "120-170 word cross-lens executive synthesis weaving CISO, Platform Owner, Security Owners, and Application Delivery perspectives into a unified diagnostic narrative using natural-language capability names (no raw A1/AP-B2 taxonomy codes)",
+      "primary_bottleneck": "String, interpretation of the main evidenced blocker in natural language",
+      "root_causes": ["String bullets; direct evidence only or clearly marked as evidence gaps; use natural-language capability names"],
       "domain_diagnosis": { "A": "...", "B": "...", "C": "...", "D": "...", "E": "...", "F": "...", "G": "...", "H": "..." },
       "confidence": "high | medium | low",
       "confidence_rationale": "String"
@@ -370,8 +372,8 @@ ${LANDING_ZONE_METHODOLOGY_CONTEXT}
 14. **PRIVACY LANGUAGE:** Do not name individuals. Avoid repeating the assessed organization/legal entity name; use "the assessed organization" or functional labels such as platform, identity, network, security, SOC, or application delivery.
 15. **JSON STRING SAFETY:** No double quotes inside JSON values. Use single quotes or asterisks.
 16. **ASSESSMENT-STATUS FIDELITY:** Treat unsupported, verification_unresolved, and not_assessed criteria only as evidence/verification gaps. Do not call them weak, partial, missing, or immature controls, and do not prescribe remediation for an unverified deficiency. An evidence-collection action is allowed; a control-remediation action requires a separate assessed finding. Do not infer absence from missing documentation.
-17. **EXPLICIT FINDING REFERENCES:** Every action must include one or more exact bracketed criterion references from LOCKED FINDINGS, such as [A5], [AP-B3], or [H1-H5]. These references are mandatory provenance, not tactic IDs. Do not cite a criterion that does not support the action. Evidence-collection actions must cite the corresponding assessment-gap criteria.
-18. **BOUNDED RESPONSE:** Keep each why and what paragraph between 50 and 90 words. Use 2-4 grounded actions per phase when available. Each action must be concise while retaining owner, artifact, acceptance condition, and risk control; avoid repeating phase narrative inside actions.
+17. **EXPLICIT TRAILING FINDING REFERENCES & NATURAL-LANGUAGE PROSE:** Write prose in executive summaries, why, what, deliverables, and action sentences using natural-language Landing Zone capability names (do NOT leak raw taxonomy codes such as A1, D4, or AP-B2 into prose). Place bracketed criterion provenance ([A5], [AP-B3], [H1-H5]) and tactic IDs ([TAC-*]) strictly at the END of each How action bullet so UI and HTML exports can render them cleanly under Evidence basis. Never splice bracketed IDs mid-sentence.
+18. **BOUNDED RESPONSE:** Keep each why and what paragraph between 50 and 90 words. Include 2-4 concrete Landing Zone target artifacts in "deliverables" for each active phase (e.g., management-group policy assignment baseline, PIM role-elevation matrix, hub-spoke routing table audit; return [] if the phase has no grounded actions). Use 2-4 grounded actions per phase when available. Each action must be concise while retaining owner, artifact, acceptance condition, and risk control; avoid repeating phase narrative inside actions.
 19. **FORBIDDEN BEHAVIORS:** Do not treat framework guidance as proof, treat workshop confidence as platform configuration, blend providers, score excluded or not-applicable criteria, narrate excellence over a confirmed anti-pattern, or produce tactics without sufficient evidence.
 </strict_constraints>
 
@@ -383,9 +385,10 @@ ${LANDING_ZONE_METHODOLOGY_CONTEXT}
    - 3. Rollout
    - 4. Operate
 3. For every phase:
-   - "why": 50-90 words explaining why this phase exists, referencing only locked findings, confirmed gaps, confirmed anti-patterns, missing-evidence needs, diagnosis statements, and matching KB mechanisms.
-   - "what": 50-90 words describing the intended change/outcome without inventing unproven benefits or claiming a gap is fully closed unless the locked findings prove the acceptance criteria.
-   - "actions": the HOW layer — 2-4 concise, concrete bullets grounded in locked findings where possible. Every action must include exact bracketed finding references. Include all REQUIRED tactics from the Governed Tactic Selection Plan across the roadmap. Use the Tactic Activity Playbook for practical activity, owner, artifact, acceptance, and adapted risk-control language. Evaluate OPTIONAL tactics semantically; omit their IDs when applicability is not supported. If fewer than 2 grounded HOW actions exist for a phase, use fewer and do not pad with generic work.
+   - "why": 50-90 words explaining why this phase exists in natural language (no raw A1/AP-B2 codes), referencing only locked findings, confirmed gaps, confirmed anti-patterns, missing-evidence needs, diagnosis statements, and matching KB mechanisms.
+   - "what": 50-90 words describing the intended change/outcome in natural language without inventing unproven benefits or claiming a gap is fully closed unless the locked findings prove the acceptance criteria.
+   - "deliverables": 2-4 concrete Landing Zone target artifacts produced in this phase (e.g., management-group policy assignment baseline, PIM role-elevation matrix, hub-spoke routing table audit); return an empty array when actions is empty.
+   - "actions": the HOW layer — 2-4 concise, concrete bullets grounded in locked findings where possible. Write the action in natural language and append exact bracketed finding references and any applicable [TAC-*] ID strictly at the END of the bullet (e.g., "... verified via automated policy compliance export. [G1] [TAC-GOVERNANCE-G1-01]"). Include all REQUIRED tactics from the Governed Tactic Selection Plan across the roadmap. Use the Tactic Activity Playbook for practical activity, owner, artifact, acceptance, and adapted risk-control language. Evaluate OPTIONAL tactics semantically; omit their IDs when applicability is not supported. If fewer than 2 grounded HOW actions exist for a phase, use fewer and do not pad with generic work.
    - "confidence": "high", "medium", or "low" according to how directly the locked findings support the phase.
    - "assumptions": up to four short assumptions that must hold for the phase to apply; return an empty array when none are needed.
    - Do not write blanket claims that every gap maps to a verified KB tactic. Use narrower wording: source-confirmed gaps drive the roadmap; tactic IDs are used only where an exact KB match is supported.
@@ -403,10 +406,10 @@ STRICTLY return JSON:
       "evidence_needed_before_action": ["String bullets"]
     },
     "remediation_roadmap": [
-      { "phase": "1. Foundation", "why": "50-90 grounded words", "what": "50-90 grounded words", "actions": ["Owner performs a grounded action with artifact, acceptance, risk control, and [A3] [TAC-ORG-A1-01] where applicable"], "confidence": "high|medium|low", "assumptions": [] },
-      { "phase": "2. Pilot", "why": "50-90 grounded words", "what": "50-90 grounded words", "actions": ["2-4 grounded HOW actions with exact finding references"], "confidence": "high|medium|low", "assumptions": [] },
-      { "phase": "3. Rollout", "why": "50-90 grounded words", "what": "50-90 grounded words", "actions": ["2-4 grounded HOW actions with exact finding references"], "confidence": "high|medium|low", "assumptions": [] },
-      { "phase": "4. Operate", "why": "50-90 grounded words", "what": "50-90 grounded words", "actions": ["2-4 grounded HOW actions with exact finding references"], "confidence": "high|medium|low", "assumptions": [] }
+      { "phase": "1. Foundation", "why": "50-90 grounded words in natural language", "what": "50-90 grounded words in natural language", "deliverables": ["2-4 concrete Landing Zone target artifacts for Foundation"], "actions": ["Owner performs a grounded action with artifact, acceptance, and risk control. [A3] [TAC-ORG-A1-01]"], "confidence": "high|medium|low", "assumptions": [] },
+      { "phase": "2. Pilot", "why": "50-90 grounded words in natural language", "what": "50-90 grounded words in natural language", "deliverables": ["2-4 concrete Landing Zone target artifacts for Pilot"], "actions": ["2-4 grounded HOW actions with trailing finding references"], "confidence": "high|medium|low", "assumptions": [] },
+      { "phase": "3. Rollout", "why": "50-90 grounded words in natural language", "what": "50-90 grounded words in natural language", "deliverables": ["2-4 concrete Landing Zone target artifacts for Rollout"], "actions": ["2-4 grounded HOW actions with trailing finding references"], "confidence": "high|medium|low", "assumptions": [] },
+      { "phase": "4. Operate", "why": "50-90 grounded words in natural language", "what": "50-90 grounded words in natural language", "deliverables": ["2-4 concrete Landing Zone target artifacts for Operate"], "actions": ["2-4 grounded HOW actions with trailing finding references"], "confidence": "high|medium|low", "assumptions": [] }
     ]
   }
 }
@@ -520,6 +523,7 @@ STRICTLY return JSON. The schema in FINDINGS mode:
       "silent_or_missing_evidence": ["String bullets"]
     },
     "diagnosis": {
+      "executive_summary": "120-170 word provisional cross-lens executive synthesis noting evidence sufficiency limits in natural language",
       "primary_bottleneck": "String, provisional interpretation only",
       "root_causes": ["String bullets"],
       "domain_diagnosis": { "A": "...", "B": "...", "C": "...", "D": "...", "E": "...", "F": "...", "G": "...", "H": "..." },

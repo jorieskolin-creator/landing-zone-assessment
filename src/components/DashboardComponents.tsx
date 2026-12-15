@@ -700,6 +700,14 @@ export const StrategicRoadmap: React.FC<RoadmapProps> = ({ steps }) => (
                   <p className="text-sm text-slate-300 leading-relaxed">{step.what}</p>
                 </div>
               )}
+              {Array.isArray(step.deliverables) && step.deliverables.length > 0 && (
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-300 mb-1">Deliverables</p>
+                  <ul className="list-disc pl-5 space-y-1 text-sm text-slate-200">
+                    {step.deliverables.map((item, idx) => <li key={idx}>{item}</li>)}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
           <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400 mb-3">How</p>

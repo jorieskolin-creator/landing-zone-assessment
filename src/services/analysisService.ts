@@ -59,8 +59,8 @@ import { deriveAllEvidenceSignals } from "./derivedEvidence";
 import { planGapRetrieval } from "./gapAnalyzerService";
 import { buildEvidenceLaneStagePackets } from "./evidenceStagePacketService";
 import { applyBoundedRetrieval } from "./boundedRetrievalService";
-import { expandWeakEvidencePacket, hasSemanticRetrievalCandidates } from "./semanticGapRetrievalService";
-import { analyzeEvidenceGaps } from "./evidenceGapAnalysisService";
+import { applyPreAuditCatalogGapExpansion, catalogCriteriaForDomain, expandWeakEvidencePacket, hasSemanticRetrievalCandidates } from "./semanticGapRetrievalService";
+import { analyzeCatalogPreAuditGaps, analyzeEvidenceGaps } from "./evidenceGapAnalysisService";
 import { sanitizeEvidenceSources } from "./deterministicPrivacyService";
 import { scrubDiagnosticResultForPrivacy } from "./privacyService";
 import { parseGovernedJsonObject, validateFindingsModePayload } from "./jsonResponseService";
@@ -638,6 +638,59 @@ export const analyzeDocument = async (
       }
     };
 
+    // Pre-audit Round 2 catalog-only synonym gap retrieval: for weak or empty
+    // in-scope domains that still have unselected eligible chunks in the
+    // Source Registry, ask the catalog-only planner for synonym labels (zero
+    // customer text leaves the boundary) and admit only corroborated chunks.
+    const preAuditWeakDomains = scopedBatchIds.filter(domain =>
+      !recovered.has(domain)
+      && (semanticPackets[domain]?.weak_coverage || (semanticPackets[domain]?.included_chunk_count ?? 0) === 0)
+      && hasSemanticRetrievalCandidates(sourceRegistry, semanticPackets[domain])
+    );
+    if (preAuditWeakDomains.length > 0) {
+      let preAuditChanged = false;
+      await Promise.all(preAuditWeakDomains.map(async domain => {
+        const criteria = catalogCriteriaForDomain(domain);
+        const seedTerms = new Set(criteria.flatMap(item => item.catalog_seed_terms));
+        const proposal = await analyzeCatalogPreAuditGaps({
+          domainId: domain,
+          criteria,
+          seenTerms: seedTerms,
+          ctx: { runId },
+        });
+        const expansion = !proposal.failed && proposal.terms?.length
+          ? applyPreAuditCatalogGapExpansion({
+              registry: sourceRegistry,
+              packet: semanticPackets[domain],
+              proposedTerms: proposal.terms,
+            })
+          : { packet: semanticPackets[domain], selected_chunk_ids: [], matched_candidate_count: 0 };
+        serverLog(runId, 'info', 'pre_audit_gap_retrieval', {
+          batch: domain,
+          model: proposal.model_used || 'none',
+          selected_chunks: expansion.selected_chunk_ids.length,
+          matched_candidates: expansion.matched_candidate_count,
+          failed: proposal.failed,
+        });
+        if (expansion.selected_chunk_ids.length > 0) {
+          semanticPackets[domain] = expansion.packet;
+          preAuditChanged = true;
+        }
+      }));
+      if (preAuditChanged) {
+        const updatedIntegrity = validateEvidenceAcquisition(acquiredSources, sourceRegistry, semanticPackets);
+        const updatedStatus = sourceRegistryRuntimeStatus(sourceRegistry, semanticPackets, 0, dlpScan, privacy.decision, updatedIntegrity);
+        evidenceStagePackets = buildEvidenceLaneStagePackets({
+          source_packets: semanticPackets,
+          source_packet_hashes: updatedIntegrity.packet_hashes,
+          derived_evidence: derivedAnalyticalEvidence,
+          acquisition_limitations: sourceRegistry.acquisition_limitations,
+          privacy_decision: privacy.decision,
+          acquisition_readiness: updatedStatus.acquisition_readiness,
+        });
+      }
+    }
+
     console.log(`[Landing Zone] [${runId}] Running Phase 1 Parallel Audit (${scopedBatchIds.length} in-scope batches)...`);
     emitProgress({ stage: 'analysis', status: 'in_progress', completed: 0, total: scopedBatchIds.length });
     emitProgress({ stage: 'evidence', status: 'in_progress', completed: 0, total: scopedBatchIds.length });
@@ -806,7 +859,10 @@ export const analyzeDocument = async (
     const deterministicBlockReason = aggregatedRawData.evidence_check.failed
       ? 'REQUIRED_EVIDENCE_CHECK_FAILED' as const
       : validationData.metrics.evidence_density < EVIDENCE_DENSITY_BLOCK
-        ? 'EVIDENCE_DENSITY_BELOW_FLOOR' as const : undefined;
+        ? 'EVIDENCE_DENSITY_BELOW_FLOOR' as const
+        : validationData.assessment_sufficiency.decision === 'BLOCK'
+          ? 'ASSESSMENT_SUFFICIENCY_BLOCK' as const
+          : undefined;
     const confidenceBracket = deterministicBlockReason
       ? 'LOW'
       : bracketFromValidation(validationData);
@@ -859,10 +915,31 @@ export const analyzeDocument = async (
 
     emitProgress({ stage: 'synthesis', status: 'in_progress' });
     const tacticsContext = await tacticsPromise;
+    const extractBracketCriterionIds = (entries: string[]): string[] =>
+      entries
+        .map(entry => String(entry || '').match(/^\s*\[((?:AP-)?[A-Z]+\d+)\]/i)?.[1]?.toUpperCase())
+        .filter((id): id is string => Boolean(id));
+    const activeCriterionIds = Array.from(new Set([
+      ...extractBracketCriterionIds(validationData.maturity_gaps),
+      ...extractBracketCriterionIds(validationData.antipattern_findings),
+      ...Object.entries(auditLogs.maturity)
+        .filter(([, item]: [string, any]) => item?.assessment_status === 'assessed' || (item?.count ?? 0) > 0)
+        .map(([id]) => id),
+      ...Object.entries(auditLogs.antipattern)
+        .filter(([, item]: [string, any]) => item?.assessment_status === 'assessed' || (item?.count ?? 0) > 0)
+        .map(([id]) => id),
+    ]));
     const referenceKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
-      maxDocChars: 650,
+      stage: 'roadmap_synthesis',
+      criterionIds: activeCriterionIds.length > 0 ? activeCriterionIds : undefined,
       label: 'phase3_strategy',
     });
+    const rawFactCheckKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
+      stage: 'fact_check',
+      criterionIds: activeCriterionIds.length > 0 ? activeCriterionIds : undefined,
+      label: 'fact_check',
+    });
+    const factCheckKbContext = rawFactCheckKbContext.includes('status="unavailable"') ? undefined : rawFactCheckKbContext;
 
     const definitionsContext = JSON.stringify(BATCH_DEFINITIONS, null, 2);
     const taxonomyContext = JSON.stringify(LZ_TAXONOMY_REGISTRY, null, 2);
@@ -1154,6 +1231,7 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
             phase1: auditLogs,
             phase2: validationData,
             imageCount: images.length,
+            referenceKbContext: factCheckKbContext,
           });
           const summaryStarted = Date.now();
           const summaryResp = await runStage(stage, {
@@ -1186,6 +1264,7 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
             imageCount: images.length,
             tactics: LZ_TACTICS_LOCAL,
             tacticActivityPlaybook: LZ_TACTIC_ACTIVITY_PLAYBOOK,
+            referenceKbContext: factCheckKbContext,
           });
           const roadmapStarted = Date.now();
           const roadmapResp = await runStage(stage, {
@@ -1264,6 +1343,7 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
     });
 
     const buildFallbackDiagnosis = () => ({
+      executive_summary: `${overallScoreAvailable ? `Adjusted Landing Zone Maturity is ${Math.round(validationData.metrics.adjusted_maturity!)}/100 (${validationData.lz_maturity_label || validationData.crawl_walk_run})` : 'Maturity classification is withheld pending sufficient verified evidence'}. Across leadership, platform, security, and delivery lenses, verified evidence density stands at ${Math.round(validationData.metrics.evidence_density)}% with ${confirmedGaps.length} confirmed capability gap(s) and ${validationData.antipattern_findings.length} anti-pattern finding(s).`,
       primary_bottleneck: confirmedGaps[0] || validationData.antipattern_findings[0] || 'No single bottleneck dominated the validated audit output.',
       root_causes: [
         ...confirmedGaps.slice(0, 3),

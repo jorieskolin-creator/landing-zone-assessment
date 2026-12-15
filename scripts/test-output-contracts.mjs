@@ -23,6 +23,7 @@ const evidence = {
       confirmed_gaps: [], confirmed_antipatterns: [], silent_or_missing_evidence: [],
     },
     diagnosis: {
+      executive_summary: 'Cross-lens executive synthesis across CISO, platform, security, and delivery perspectives.',
       primary_bottleneck: 'Ownership', root_causes: [],
       domain_diagnosis: { A: 'A', B: 'B', C: 'C', D: 'D', E: 'E', F: 'F', G: 'G', H: 'H' },
       confidence: 'medium', confidence_rationale: 'Evidence is mixed.',
@@ -33,6 +34,25 @@ const evidence = {
 
 const evidenceText = JSON.stringify(evidence);
 assert.deepEqual(validateOutputContractText(OUTPUT_CONTRACT_IDS.evidenceSynthesis, evidenceText), evidence);
+const roadmapContractSample = {
+  phase_3_strategy: {
+    planning_decision: { decision: 'CONDITIONAL_GO', rationale: 'Proceed carefully.', safe_to_act_on: ['Verify root hierarchy.'], evidence_needed_before_action: ['Collect network routing export.'] },
+    remediation_roadmap: [{
+      phase: '1. Foundation',
+      why: 'Enforce organization hierarchy and identity controls.',
+      what: 'Establish management-group policy baseline.',
+      deliverables: ['Management-group policy assignment baseline', 'PIM role-elevation matrix'],
+      actions: ['Bind root management-group policies across production subscriptions. [A1] [TAC-ORG-A1-01]'],
+      confidence: 'high',
+      assumptions: [],
+    }],
+  },
+};
+assert.deepEqual(
+  validateOutputContractText(OUTPUT_CONTRACT_IDS.roadmapSynthesis, JSON.stringify(roadmapContractSample)),
+  roadmapContractSample,
+  'roadmap contract must require and accept phase deliverables',
+);
 assert.throws(() => validateOutputContractText(OUTPUT_CONTRACT_IDS.evidenceSynthesis, `${evidenceText}\n{"other":true}`), /INVALID_OUTPUT_CONTRACT/);
 assert.throws(() => validateOutputContractText(OUTPUT_CONTRACT_IDS.evidenceSynthesis, evidenceText.slice(0, -1)), /INVALID_OUTPUT_CONTRACT/);
 assert.throws(() => validateOutputContractText(OUTPUT_CONTRACT_IDS.evidenceSynthesis, JSON.stringify({ ...evidence, extra: true })), /INVALID_OUTPUT_CONTRACT/);
@@ -97,12 +117,18 @@ assert.throws(
   () => validateOutputContractText(OUTPUT_CONTRACT_IDS.summaryFactCheck, JSON.stringify({ claims: [] })),
   /INVALID_OUTPUT_CONTRACT/,
 );
+assert.doesNotThrow(
+  () => validateOutputContractText(OUTPUT_CONTRACT_IDS.summaryFactCheck, JSON.stringify({
+    claims: Array.from({ length: 25 }, () => factCheck.claims[0]),
+  })),
+  'the worker accepts up to 25 fact-check claims',
+);
 assert.throws(
   () => validateOutputContractText(OUTPUT_CONTRACT_IDS.summaryFactCheck, JSON.stringify({
-    claims: Array.from({ length: 16 }, () => factCheck.claims[0]),
+    claims: Array.from({ length: 26 }, () => factCheck.claims[0]),
   })),
   /INVALID_OUTPUT_CONTRACT/,
-  'the worker still rejects more than 15 fact-check claims',
+  'the worker still rejects more than 25 fact-check claims',
 );
 const googleFactCheck = structuredOutputForPacket({
   stage: 'fact_check',
@@ -111,7 +137,7 @@ const googleFactCheck = structuredOutputForPacket({
 });
 assert.equal(googleFactCheck.schema.properties.claims.maxItems, undefined);
 assert.equal(googleFactCheck.schema.properties.claims.minItems, 1);
-assert.equal(getOutputContract(OUTPUT_CONTRACT_IDS.summaryFactCheck).schema.properties.claims.maxItems, 15);
+assert.equal(getOutputContract(OUTPUT_CONTRACT_IDS.summaryFactCheck).schema.properties.claims.maxItems, 25);
 const googleEvidenceCheck = structuredOutputForPacket({
   stage: 'evidence_check',
   provider: 'google',

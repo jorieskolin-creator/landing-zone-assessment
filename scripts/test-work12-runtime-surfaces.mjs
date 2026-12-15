@@ -62,6 +62,7 @@ const valid = {
       confirmed_gaps: [], confirmed_antipatterns: [], silent_or_missing_evidence: [],
     },
     diagnosis: {
+      executive_summary: 'Cross-lens executive synthesis across leadership, platform, security, and delivery.',
       primary_bottleneck: 'Ownership', root_causes: [],
       domain_diagnosis: { A: 'A', B: 'B', C: 'C', D: 'D', E: 'E', F: 'F', G: 'G', H: 'H' },
       confidence: 'medium', confidence_rationale: 'Evidence is mixed.',

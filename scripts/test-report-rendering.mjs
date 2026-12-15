@@ -35,6 +35,7 @@ try {
     displaySourceCoverageWarning,
     renderInlineMarkdownHtml,
     renderMarkdownSummaryHtml,
+    splitActionProvenance,
     strengthsSectionTitle,
   } = await import(`file://${modulePath}`);
   const { svgGaugeCard } = await import(`file://${join(dir, 'svgChartService.mjs')}`);
@@ -70,6 +71,14 @@ try {
   assert.ok(html.includes('class="summary-paragraph"'), 'summary should render as paragraph blocks');
   assert.equal(html.includes('**'), false, 'raw bold markdown should not leak into exported HTML');
   assert.equal(html.includes('*project cost*'), false, 'raw italic markdown should not leak into exported HTML');
+  const splitAction = splitActionProvenance('Enforce PIM approval policy and hub-spoke routing audit. [B2] [D1-D5] [AP-G3] [TAC-IDENTITY-AP-B1-01]');
+  assert.equal(splitAction.prose, 'Enforce PIM approval policy and hub-spoke routing audit.');
+  assert.deepEqual(splitAction.evidenceBasis, ['B2', 'D1-D5', 'AP-G3']);
+  assert.deepEqual(splitAction.tacticIds, ['TAC-IDENTITY-AP-B1-01']);
+  const plainAction = splitActionProvenance('Collect management-group hierarchy exports for review.');
+  assert.equal(plainAction.prose, 'Collect management-group hierarchy exports for review.');
+  assert.deepEqual(plainAction.evidenceBasis, []);
+  assert.deepEqual(plainAction.tacticIds, []);
   const unavailableGauge = svgGaugeCard({ value: null, label: 'Corroborated Maturity', color: '#000', description: 'Unavailable fixture.', trend: 'positive' });
   assert.match(unavailableGauge, />N\/A</, 'an unavailable maturity value must render as N/A');
   assert.doesNotMatch(unavailableGauge, />0<tspan/, 'an unavailable maturity value must never render as 0%');
@@ -81,7 +90,14 @@ try {
 const reportViewSource = await readFile(new URL('../src/components/ReportView.tsx', import.meta.url), 'utf8');
 assert.match(reportViewSource, />Why</, 'React report should render roadmap WHY context');
 assert.match(reportViewSource, />What</, 'React report should render roadmap WHAT context');
+assert.match(reportViewSource, />Deliverables</, 'React report should render roadmap Deliverables');
 assert.match(reportViewSource, />How</, 'React report should preserve action bullets as HOW');
+assert.match(reportViewSource, /Executive synthesis/, 'React report should render diagnosis executive_summary');
+assert.match(reportViewSource, /Evidence basis:/, 'React report should render trailing provenance under Evidence basis');
+assert.ok(
+  reportViewSource.indexOf('QualityGateAppendix') < reportViewSource.indexOf('Evidence needed to interpret maturity'),
+  'React report should place Evidence needed to interpret maturity as the final section',
+);
 assert.match(reportViewSource, /DomainSignalOverview/, 'React report should render the domain signal overview');
 assert.match(reportViewSource, /Maturity signal/, 'React report should label maturity traffic lights');
 assert.match(reportViewSource, /Anti-pattern finding rate/, 'React report should label anti-pattern traffic lights');
@@ -139,6 +155,14 @@ assert.equal((exportSource.match(/grid-template-columns: repeat\(3, minmax\(0, 1
 assert.doesNotMatch(exportSource, /Anti-pattern disposition|renderAntiPatternDisposition/, 'HTML reports should omit the redundant anti-pattern disposition card');
 assert.doesNotMatch(summaryExportSource, /renderScoreEvidenceGaps/, 'Summary Report should leave detailed evidence questions to Master Data');
 assert.match(exportSource, /renderScoreEvidenceGaps\(result\)/, 'Master Data should show all deterministic evidence questions');
+assert.ok(
+  masterDataExportSource.indexOf('renderRunTraceAppendix(result)') < masterDataExportSource.indexOf('renderScoreEvidenceGaps(result)'),
+  'Master Data should place Evidence needed to interpret maturity as the final section before footer',
+);
+assert.doesNotMatch(masterDataExportSource, /\.roadmap-phase li \{ display: flex/, 'Master Data roadmap bullets must not use display: flex');
+assert.match(exportSource, /diagnosis-exec/, 'HTML exports should render diagnosis executive_summary');
+assert.match(exportSource, /deliverables-block/, 'HTML exports should render phase deliverables');
+assert.match(exportSource, /Evidence basis:/, 'HTML exports should render trailing provenance in Evidence basis');
 assert.match(exportSource, /Evidence sufficiency/, 'context packet tables should distinguish evidence sufficiency from candidate inclusion');
 assert.doesNotMatch(exportSource, /source\.source_name/, 'HTML exports must not render source filenames');
 assert.match(exportSource, /stripSourceFilenameMetadata\(unsafeResult\)/, 'both HTML generators must remove legacy filename metadata at the export boundary');

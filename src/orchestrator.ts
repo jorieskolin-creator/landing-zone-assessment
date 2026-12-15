@@ -1,7 +1,7 @@
 
 import { generateBatchSystemInstruction, generateBatchUserPrompt, generateTargetedBatchUserPrompt } from './prompts';
 import { BATCH_DEFINITIONS, BATCH_IDS, expectedBatchOutputIdsFor, knowledgeBaseService } from './knowledge_base';
-import { runStage, serverLog, RunContext, isUncertainProviderAttempt, StageExecutionError, StageExhaustedError } from './services/modelRouter';
+import { runStage, serverLog, RunContext, isNonRetryableGovernanceError, isUncertainProviderAttempt, StageExecutionError, StageExhaustedError } from './services/modelRouter';
 import { StageId } from './models';
 // @ts-expect-error Pure JS contracts are also consumed by the server-side worker.
 import { OUTPUT_CONTRACT_IDS, assertForensicBatchIds, forensicBucketsFromContract, forensicClientFailureCode, validateOutputContractText } from '../lib/outputContracts.js';
@@ -76,10 +76,15 @@ const runSingleBatch = async (
   const definitions = BATCH_DEFINITIONS[batchId];
   const systemInstruction = generateBatchSystemInstruction(batchId, definitions.title);
   const userPrompt = userPromptOverride || generateBatchUserPrompt(batchId, definitions);
+  const kbStage = stage === 'targeted_rescan' ? 'targeted_rescan' : 'forensic_audit';
+  const criterionIds = stage === 'targeted_rescan' && expectedIds
+    ? [...expectedIds.maturity, ...expectedIds.antipattern]
+    : undefined;
   const referenceKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
     batchId,
-    maxDocChars: userPromptOverride ? 1000 : 1400,
-    label: userPromptOverride ? 'targeted_rescan' : 'forensic_audit',
+    stage: kbStage,
+    criterionIds,
+    label: kbStage,
   });
 
   const userText = `${userPrompt}
@@ -183,6 +188,86 @@ const unavailableEvidenceCheck = (batchId: string, failureCode: string): Evidenc
   };
 };
 
+// Deterministically records a silent domain as Not assessed without dispatching
+// LLM forensic_audit or evidence_check calls when zero eligible customer chunks
+// were routed for the design area.
+const buildDeterministicSilentDomainResult = (batchId: string): Phase1DomainResult => {
+  const expected = expectedBatchOutputIdsFor(batchId);
+  const reason = 'No domain-relevant customer evidence chunks were routed for this design area.';
+  const maturity: Record<string, any> = {};
+  const antipattern: Record<string, any> = {};
+  const items: EvidenceCheckItem[] = [];
+  for (const id of expected.maturity) {
+    maturity[id] = {
+      count: 0,
+      assessment_status: 'not_assessed',
+      question_results: ['unknown', 'unknown', 'unknown'],
+      status: 'NOK',
+      evidence: reason,
+      evidence_quotes: [],
+      reasoning: `Domain ${batchId} skipped deterministically: ${reason}`,
+      evidence_check_status: 'missing',
+      verification_unresolved: false,
+    };
+    items.push({
+      stream: 'maturity',
+      id,
+      status: 'missing',
+      assessment_status: 'not_assessed',
+      original_count: 0,
+      verified_count: 0,
+      rationale: reason,
+      rescan_recommended: false,
+      quote_supported: false,
+      verification_unresolved: false,
+    });
+  }
+  for (const id of expected.antipattern) {
+    antipattern[id] = {
+      count: 0,
+      assessment_status: 'not_assessed',
+      question_results: ['unknown', 'unknown', 'unknown'],
+      status: 'OK',
+      evidence: reason,
+      evidence_quotes: [],
+      reasoning: `Domain ${batchId} skipped deterministically: ${reason}`,
+      evidence_check_status: 'missing',
+      verification_unresolved: false,
+      antipattern_absence_status: 'unknown_absent',
+      coverage_reason: `${reason} Anti-pattern absence cannot be verified.`,
+    };
+    items.push({
+      stream: 'antipattern',
+      id,
+      status: 'missing',
+      assessment_status: 'not_assessed',
+      original_count: 0,
+      verified_count: 0,
+      rationale: reason,
+      rescan_recommended: false,
+      quote_supported: false,
+      verification_unresolved: false,
+      antipattern_absence_status: 'unknown_absent',
+      coverage_reason: `${reason} Anti-pattern absence cannot be verified.`,
+    });
+  }
+  return {
+    audit: { maturity, antipattern },
+    evidenceCheck: {
+      ...summarizeEvidenceCheck(batchId, items, []),
+      failed: false,
+    },
+    passes: [],
+    citations: [],
+    models: [],
+    rescanModels: [],
+    evidenceModels: [],
+    adjudicationModels: [],
+    gapModels: [],
+    uncertainAttempt: false,
+  };
+};
+
 const feedbackForRescan = (items: EvidenceCheckItem[]): string => {
   return items
     .map(item => `${item.stream}.${item.id}: scanner=${item.original_count}, verifier=${item.verified_count}, status=${item.status}. ${item.rationale}`)
@@ -212,7 +297,7 @@ const runTargetedRescan = async (
       return await runSingleBatch(batchId, text, images, ctx, prompt, 'targeted_rescan', { maturity: maturityIds, antipattern: antipatternIds });
     } catch (error) {
       lastError = error;
-      if (isUncertainProviderAttempt(error)) break;
+      if (isUncertainProviderAttempt(error) || isNonRetryableGovernanceError(error)) break;
     }
   }
   throw lastError;
@@ -305,6 +390,19 @@ export const runPhase1Audit = async (
           images: packetInput.images.length,
           evidence_stage_packet_hash: packetInput.packet.integrity_hash,
         });
+
+        if (packetInput.packet.coverage.included_chunks === 0 && packetInput.images.length === 0) {
+          const silentDomain = buildDeterministicSilentDomainResult(batchId);
+          serverLog(ctx.runId, 'info', 'domain_audit_skipped', {
+            batch: batchId,
+            reason_code: 'NO_ELIGIBLE_CHUNKS',
+            candidates: packetInput.packet.coverage.candidate_chunks,
+          });
+          await sourcePackets?.saveDomain?.(batchId, silentDomain);
+          mergeDomain(silentDomain);
+          lastError = null;
+          break;
+        }
 
         let batchResult = await runSingleBatch(batchId, packetInput.text, packetInput.images, batchContext);
         if (!batchResult.maturity && !batchResult.antipattern) {
@@ -494,7 +592,7 @@ export const runPhase1Audit = async (
           attempt,
           ...failure,
         });
-        if (uncertainAttempt || isUncertainProviderAttempt(error)) break;
+        if (uncertainAttempt || isUncertainProviderAttempt(error) || isNonRetryableGovernanceError(error)) break;
         if (attempt === 1) sourcePackets?.resetExpandedPacket?.(batchId);
       }
     }

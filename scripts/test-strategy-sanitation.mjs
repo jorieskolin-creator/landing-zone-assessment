@@ -37,7 +37,7 @@ await writeFile(
 );
 
 const { runQualityGate } = await import(`file://${join(dir, 'qualityGateService.mjs')}`);
-const { sanitizeBlockedStrategy, sanitizeEvidenceSummaryUncertainty, sanitizeStrategyAfterFactCheck } = await import(`file://${join(dir, 'strategySanitationService.mjs')}`);
+const { expandCriterionReferences, reconcilePlanning, sanitizeBlockedStrategy, sanitizeEvidenceSummaryUncertainty, sanitizeStrategyAfterFactCheck } = await import(`file://${join(dir, 'strategySanitationService.mjs')}`);
 
 const ids = ['A', 'B', 'C', 'D', 'E', 'F'].flatMap(batch => [1, 2, 3, 4, 5].map(n => `${batch}${n}`));
 const emptyItem = {
@@ -309,5 +309,87 @@ const lowEvidenceGate = runQualityGate(
   sanitized.factCheck,
 );
 assert.equal(lowEvidenceGate.decision, 'BLOCK');
+
+// Wave 4: surgical per-premise reconcilePlanning() tests
+assert.deepEqual(expandCriterionReferences('Covers [E1-E5] and [H1-H3] plus [AP-G3]'), ['E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'H3', 'AP-G3']);
+const multiPhaseRoadmap = {
+  phase_3_strategy: {
+    executive_summaries: {
+      ciso_leadership: 'Unsupported executive sentence about unverified audit coverage.',
+      platform_owner: 'Platform hierarchy details.',
+      security_owners: 'Security posture details.',
+      application_delivery: 'Delivery path details.',
+    },
+    remediation_roadmap: [
+      {
+        phase: '1. Foundation',
+        why: 'Fix standing root privileges immediately [B2]. Unrelated phantom claim about imaginary third-party mainframe gateway.',
+        what: 'Enforce PIM activation policy [B2]. Remove phantom mainframe gateway.',
+        actions: [
+          'Enforce PIM activation policy with approval gates [B2] [TAC-IDENTITY-B2-01]',
+          'Decommission imaginary third-party mainframe gateway [D1]',
+        ],
+      },
+      {
+        phase: '2. Pilot',
+        why: 'Standardize subscription vending through code [H2].',
+        what: 'Automate landing-zone vending pipeline [H1-H5].',
+        actions: [
+          'Standardize subscription vending through approved IaC modules [H2]',
+        ],
+      },
+    ],
+  },
+};
+const surgicalCheck = sanitizeStrategyAfterFactCheck(multiPhaseRoadmap, {
+  attempts: 1,
+  total_claims: 3,
+  supported_count: 0,
+  failed: false,
+  unsupported_claims: [
+    // Persona claim must NEVER seed planning taint.
+    {
+      claim: 'Unsupported executive sentence about unverified audit coverage.',
+      classification: 'unsupported',
+      source_location: 'ciso_leadership',
+      failure_type: 'unsupported_org_claim',
+      severity: 'BLOCKING_UNSUPPORTED_FACT',
+      rationale: 'Not evidenced.',
+    },
+    // WARN_TACTIC_HYGIENE rewritten action must be preserved by reconcilePlanning().
+    {
+      claim: 'Enforce PIM activation policy with approval gates [B2] [TAC-IDENTITY-B2-01]',
+      classification: 'unsupported',
+      source_location: 'roadmap',
+      failure_type: 'other',
+      severity: 'WARN_TACTIC_HYGIENE',
+      tactic_disposition: 'citation_rejected',
+      rationale: 'Tactic citation rejected.',
+    },
+    // Blocking roadmap claim removes ONLY the offending action/sentence, leaving sibling sentences & Phase 2 intact.
+    {
+      claim: 'Decommission imaginary third-party mainframe gateway [D1]',
+      classification: 'unsupported',
+      source_location: 'roadmap',
+      failure_type: 'unverifiable_entity',
+      severity: 'BLOCKING_UNSAFE_ROADMAP',
+      rationale: 'Mainframe gateway does not exist in source.',
+    },
+  ],
+});
+assert.equal(surgicalCheck.strategyData.phase_3_strategy.remediation_roadmap.length, 2, 'Unaffected Pilot phase must remain intact');
+assert.equal(surgicalCheck.strategyData.phase_3_strategy.remediation_roadmap[0].actions.length, 1, 'WARN_TACTIC_HYGIENE rewritten action must survive reconcilePlanning()');
+assert.match(surgicalCheck.strategyData.phase_3_strategy.remediation_roadmap[0].actions[0], /Enforce PIM activation policy/);
+assert.doesNotMatch(surgicalCheck.strategyData.phase_3_strategy.remediation_roadmap[0].actions[0], /TAC-IDENTITY-B2-01/);
+assert.match(surgicalCheck.strategyData.phase_3_strategy.remediation_roadmap[0].why, /Fix standing root privileges immediately/);
+assert.equal(surgicalCheck.strategyData.phase_3_strategy.remediation_roadmap[1].actions.length, 1, 'Sibling phase action must have zero collateral pruning');
+const personaOnlyReconcile = reconcilePlanning(multiPhaseRoadmap, [{
+  action: 'quarantined',
+  claim: 'Enforce PIM activation policy with approval gates.',
+  rationale: 'Persona summary wording.',
+  source_location: 'platform_owner',
+  severity: 'BLOCKING_UNSUPPORTED_FACT',
+}]);
+assert.equal(personaOnlyReconcile.removed_count, 0, 'Persona summaries must never seed planning taint');
 
 console.log('strategy sanitation regression tests passed');

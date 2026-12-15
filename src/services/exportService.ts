@@ -8,6 +8,7 @@ import {
   displaySourceCoverageWarning,
   isInsufficientEvidenceReport,
   renderInlineMarkdownHtml,
+  splitActionProvenance,
   strengthsSectionTitle
 } from './reportTextService';
 import { antiPatternStatusLabel, inferAntiPatternAbsenceStatus } from './antiPatternSemantics';
@@ -40,10 +41,18 @@ const ASSESSMENT_METHOD_DISCLAIMER =
   'This assessment was created using the Landing Zone Assessment Engine, which combines deterministic analysis with governed generative-AI processing. Generative AI supports bounded evidence interpretation, verification, diagnosis and synthesis tasks. Scoring, calculations, evidence sufficiency, confidence thresholds and final GO/WARN/BLOCK decisions are controlled by deterministic system logic. Customer evidence remains the source of truth, and raw customer evidence is not supplied directly to generative reasoning models. Generated analytical content is validated against evidence and system rules before publication.';
 const renderAssessmentMethodDisclaimer = (): string =>
   `<p class="footer-disclaimer">${escapeHtml(ASSESSMENT_METHOD_DISCLAIMER)}</p>`;
-const renderTacticAction = (action: string): string =>
-  escapeHtml(action).replace(tacticIdCaptureRx(), (_match, id: string) =>
+const renderTacticAction = (action: string): string => {
+  const { prose, evidenceBasis, tacticIds } = splitActionProvenance(action);
+  const proseHtml = escapeHtml(prose).replace(tacticIdCaptureRx(), (_match, id: string) =>
     `<a href="${LZ_TACTIC_PLAYBOOK_URL}#${id.toLowerCase()}" target="_blank" rel="noreferrer">[${id}]</a>`
   );
+  if (evidenceBasis.length === 0 && tacticIds.length === 0) return proseHtml;
+  const basisParts = [
+    ...evidenceBasis.map(id => `<code>[${escapeHtml(id)}]</code>`),
+    ...tacticIds.map(id => `<a href="${LZ_TACTIC_PLAYBOOK_URL}#${id.toLowerCase()}" target="_blank" rel="noreferrer">[${escapeHtml(id)}]</a>`),
+  ];
+  return `<span class="action-prose">${proseHtml}</span><span class="evidence-basis">Evidence basis: ${basisParts.join(' ')}</span>`;
+};
 
 const qualityGateStatusText = (gate: QualityGateResult): string => {
   if (gate.decision === 'GO') return gate.notes[0] || 'All checks passed.';
@@ -595,6 +604,7 @@ const renderSummaryDiagnosis = (result: DiagnosticResult): string => {
     <section class="summary-section">
       <h2>Diagnosis</h2>
       <div class="summary-card">
+        ${diagnosis.executive_summary?.trim() ? `<div class="diagnosis-exec"><span>Executive synthesis</span><p>${escapeHtml(diagnosis.executive_summary.trim())}</p></div>` : ''}
         ${diagnosis.primary_bottleneck ? `<div class="diagnosis-lead"><span>Primary bottleneck</span><p>${escapeHtml(diagnosis.primary_bottleneck)}</p></div>` : ''}
         <div class="two-col">
           <div>
@@ -669,6 +679,11 @@ const renderSummaryRoadmap = (result: DiagnosticResult): string => {
               ${step.why ? `<div><span>Why</span><p>${escapeHtml(step.why)}</p></div>` : ''}
               ${step.what ? `<div><span>What</span><p>${escapeHtml(step.what)}</p></div>` : ''}
             </div>
+            ${Array.isArray(step.deliverables) && step.deliverables.length > 0 ? `
+            <div class="deliverables-block">
+              <span>Deliverables</span>
+              <ul>${step.deliverables.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+            </div>` : ''}
             <div class="how-list">
               <span>How</span>
               <ul>${step.actions.map(a => `<li>${renderTacticAction(a)}</li>`).join('')}</ul>
@@ -881,6 +896,15 @@ export const generateSummaryReportHtml = (unsafeResult: DiagnosticResult): strin
     .roadmap-list { display: grid; gap: 18px; }
     .summary-roadmap-phase { border-left: 4px solid #10b981; }
     .summary-roadmap-phase h3 { font-size: 1.2rem; }
+    .diagnosis-exec { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #0ea5e9; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+    .diagnosis-exec span { display: block; font-size: 0.7rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em; color: #0369a1; margin-bottom: 6px; }
+    .diagnosis-exec p { margin: 0; font-size: 0.94rem; line-height: 1.6; color: #0f172a; }
+    .deliverables-block { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+    .deliverables-block span { display: block; font-size: 0.7rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em; color: #047857; margin-bottom: 6px; }
+    .deliverables-block ul { margin: 0; padding-left: 18px; }
+    .deliverables-block li { font-size: 0.88rem; color: #065f46; margin: 3px 0; }
+    .evidence-basis { display: block; margin-top: 4px; font-size: 0.76rem; color: #64748b; }
+    .evidence-basis code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.74rem; color: #475569; background: #f1f5f9; padding: 1px 4px; border-radius: 4px; }
     .roadmap-context { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 14px 0; }
     .roadmap-context div { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; }
     .roadmap-context p, .how-list p { margin: 4px 0 0; color: #334155; }
@@ -1129,6 +1153,18 @@ export const generateReportHtml = (unsafeResult: DiagnosticResult): string => {
     .cg-type { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #b45309; margin: 0 0 0.5rem 0; }
     .coverage-gaps ul { margin: 0; padding-left: 1.25rem; }
     .coverage-gaps li { font-size: 0.875rem; color: #334155; margin-bottom: 0.25rem; }
+    .summary-section { margin: 1.75rem 0; }
+    .summary-card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 1rem; padding: 1.5rem; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04); }
+    .diagnosis-exec { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #0ea5e9; border-radius: 0.65rem; padding: 0.9rem 1.1rem; margin-bottom: 1rem; }
+    .diagnosis-exec span { display: block; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em; color: #0369a1; margin-bottom: 0.35rem; }
+    .diagnosis-exec p { margin: 0; font-size: 0.92rem; line-height: 1.6; color: #0f172a; }
+    .deliverables-block { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 0.65rem; padding: 0.8rem 1rem; margin: 0.75rem 0; }
+    .deliverables-block span { display: block; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em; color: #047857; margin-bottom: 0.35rem; }
+    .deliverables-block ul { list-style: disc; padding-left: 1.25rem; margin: 0; }
+    .deliverables-block li { display: list-item; padding: 0.2rem 0; font-size: 0.86rem; color: #065f46; }
+    .deliverables-block li:before { display: none; }
+    .evidence-basis { display: block; margin-top: 0.25rem; font-size: 0.75rem; color: #64748b; }
+    .evidence-basis code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.73rem; color: #475569; background: #f1f5f9; padding: 0.08rem 0.3rem; border-radius: 0.25rem; }
     .roadmap-phase { background: #ffffff; border: 1px solid #e2e8f0; border-left: 3px solid #10b981; padding: 1.25rem 1.5rem; margin: 1rem 0; border-radius: 0 0.75rem 0.75rem 0; }
     .roadmap-phase h3 { color: #0f172a; margin-bottom: 0.75rem; font-size: 1rem; }
     .roadmap-context { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
@@ -1137,8 +1173,8 @@ export const generateReportHtml = (unsafeResult: DiagnosticResult): string => {
     .roadmap-context-block p { font-size: 0.85rem; color: #334155; margin: 0; }
     .roadmap-how-label { font-size: 0.65rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em; color: #64748b; margin: 0.75rem 0 0.4rem; }
     .roadmap-phase ul { list-style: none; padding: 0; margin: 0; }
-    .roadmap-phase li { display: flex; gap: 0.6rem; padding: 0.35rem 0; font-size: 0.9rem; color: #334155; }
-    .roadmap-phase li:before { content: ""; flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: #10b981; margin-top: 0.55rem; }
+    .roadmap-phase li { position: relative; padding: 0.35rem 0 0.35rem 1.05rem; font-size: 0.9rem; color: #334155; line-height: 1.55; }
+    .roadmap-phase li:before { content: ""; position: absolute; left: 0; top: 0.85rem; width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
     .forensic-batch { margin: 2rem 0; }
     .forensic-batch-title { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.15em; color: #64748b; font-weight: 700; margin: 1.5rem 0 0.75rem; }
     .forensic-card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.875rem; padding: 1.25rem; margin: 0.75rem 0; }
@@ -1246,7 +1282,6 @@ export const generateReportHtml = (unsafeResult: DiagnosticResult): string => {
   </div>
   ${renderDomainSignalOverview(result)}
   ${renderAssessmentHeatmapSummary(result)}
-  ${renderScoreEvidenceGaps(result)}
 
   <h2>Evidence-Backed Findings</h2>
   ${renderEvidenceBackedFindings(result)}
@@ -1254,11 +1289,13 @@ export const generateReportHtml = (unsafeResult: DiagnosticResult): string => {
   ${(() => {
     const diagnosis = result.phase_3_strategy.diagnosis;
     if (!diagnosis) return '';
+    const executiveSummary = diagnosis.executive_summary?.trim();
     const primaryBottleneck = diagnosis.primary_bottleneck?.trim();
     return `
       <h2>Diagnosis</h2>
       <div class="summary diagnosis">
         <p class="persona-heading">Interpretation of evidence — not the implementation plan</p>
+        ${executiveSummary ? `<div class="diagnosis-exec"><span>Executive synthesis</span><p>${escapeHtml(executiveSummary)}</p></div>` : ''}
         ${primaryBottleneck ? `<h3>Primary bottleneck</h3><p>${escapeHtml(primaryBottleneck)}</p>` : ''}
         <div class="summary-grid">
           <div class="summary-sub"><h3>Root causes</h3><ul>${(diagnosis.root_causes || []).map(i => `<li>${escapeHtml(i)}</li>`).join('')}</ul></div>
@@ -1314,8 +1351,12 @@ export const generateReportHtml = (unsafeResult: DiagnosticResult): string => {
           ${step.why ? `<div class="roadmap-context-block"><div class="roadmap-context-label">Why</div><p>${escapeHtml(step.why)}</p></div>` : ''}
           ${step.what ? `<div class="roadmap-context-block"><div class="roadmap-context-label">What</div><p>${escapeHtml(step.what)}</p></div>` : ''}
         </div>` : ''}
+        ${Array.isArray(step.deliverables) && step.deliverables.length > 0 ? `<div class="deliverables-block">
+          <span>Deliverables</span>
+          <ul>${step.deliverables.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+        </div>` : ''}
         <div class="roadmap-how-label">How</div>
-        <ul>${step.actions.map(a => `<li><span>${renderTacticAction(a)}</span></li>`).join('')}</ul>
+        <ul>${step.actions.map(a => `<li>${renderTacticAction(a)}</li>`).join('')}</ul>
       </div>
     `).join('')}
   ` : (effectiveBracket === 'LOW' || isBlocked) && !hasFindingsMode ? `
@@ -1332,6 +1373,7 @@ export const generateReportHtml = (unsafeResult: DiagnosticResult): string => {
   ${renderAcquisitionQuality(result)}
   ${renderSourceRegistryPacketSummary(result)}
   ${renderRunTraceAppendix(result)}
+  ${renderScoreEvidenceGaps(result)}
 
   <div class="footer">
     <p>Landing Zone Assessment Engine v.${escapeHtml(result.meta.engine_version)}</p>

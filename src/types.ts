@@ -330,6 +330,7 @@ export interface RemediationStep {
   phase: string;
   why?: string;
   what?: string;
+  deliverables?: string[];
   actions: string[];
   // Populated when synthesis ran in CAUTIOUS (MEDIUM bracket) mode.
   confidence?: 'high' | 'medium' | 'low';
@@ -424,6 +425,7 @@ export interface AssessmentEvidenceSummary {
 export interface AssessmentDiagnosis {
   // Interpretation of the evidence summary. This explains why the assessed
   // state exists, but still does not prescribe an implementation plan.
+  executive_summary?: string;
   primary_bottleneck: string;
   root_causes: string[];
   domain_diagnosis: Record<string, string>;
@@ -1571,7 +1573,7 @@ export interface RemoteKnowledgeBaseDocument {
   body_excerpt: string;
 }
 
-export type KnowledgePacketStage = 'forensic_audit' | 'evidence_check' | 'synthesis' | 'roadmap_synthesis';
+export type KnowledgePacketStage = 'forensic_audit' | 'targeted_rescan' | 'evidence_check' | 'synthesis' | 'roadmap_synthesis' | 'fact_check';
 
 export interface ShadowKnowledgePacket {
   schema_version: 'shadow_knowledge_packet_v1';
@@ -1677,7 +1679,7 @@ export interface RequiredTacticDisposition {
 }
 
 export interface FactCheckResult {
-  skipped_reason?: 'REQUIRED_EVIDENCE_CHECK_FAILED' | 'EVIDENCE_DENSITY_BELOW_FLOOR';
+  skipped_reason?: 'REQUIRED_EVIDENCE_CHECK_FAILED' | 'EVIDENCE_DENSITY_BELOW_FLOOR' | 'ASSESSMENT_SUFFICIENCY_BLOCK';
   attempts: number;
   total_claims: number;
   supported_count: number;
