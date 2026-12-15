@@ -129,6 +129,43 @@ const compactTacticActivityPlaybook = (entries: TacticActivityPlaybookEntry[] | 
   ].join('\n')).join('\n\n');
 };
 
+const buildAcceptedPhase1And2Facts = (phase1: Phase1AuditLogs, phase2: Phase2Validation): string => {
+  const sufficiency = phase2.assessment_sufficiency;
+  const thresholds = sufficiency?.thresholds;
+  const domainDensities = Object.entries(sufficiency?.domain_criterion_evidence_density || {})
+    .map(([domain, density]) => `${domain}=${density}%`)
+    .join(', ') || 'none';
+  const domainResolutions = Object.entries(sufficiency?.domain_resolution || {})
+    .map(([domain, resolution]) => `${domain}=${Math.round(resolution)}%`)
+    .join(', ') || 'none';
+  const testedAbsentIds = Object.entries(phase1.antipattern || {})
+    .filter(([, item]) => {
+      const audit = item as AuditItem;
+      return audit?.count === 0 && audit?.antipattern_absence_status === 'tested_absent';
+    })
+    .map(([id]) => `AP-${id.replace(/^AP-/, '')}`);
+  return [
+    'AUTHORITATIVE RESOLUTION-SCORING RULE (legitimate to explain in summaries/diagnosis; NEVER flag as fabricated):',
+    '- Unknown evidence is excluded from observed/corroborated maturity calculations, not scored as zero.',
+    '- Adjusted Landing Zone Maturity = Observed Maturity x sqrt(Assessment Resolution).',
+    '- A 0/3 anti-pattern with status tested_absent means relevant evidence was evaluated and the harmful pattern was not found; unknown_absent means evidence was insufficient to test absence.',
+    '',
+    'AUTHORITATIVE THRESHOLDS & SUFFICIENCY POLICY:',
+    `- Assessment Sufficiency decision: ${sufficiency?.decision || 'unknown'}`,
+    `- Criterion evidence density floor: ${thresholds?.criterion_evidence_density ?? 30}% (current: ${phase2.metrics.evidence_density}%)`,
+    `- Overall assessment resolution floor: ${thresholds?.overall_resolution ?? 30}% (current: ${Math.round(phase2.metrics.assessment_resolution)}%)`,
+    `- Confidence warning target: ${thresholds?.evidence_warning_below ?? 60}%`,
+    `- Silent domain threshold: <${thresholds?.silent_domain_density_below ?? 10}% (silent domains: ${sufficiency?.silent_domain_ids?.join(', ') || 'none'})`,
+    '',
+    'AUTHORITATIVE A-H DOMAIN DENSITIES & RESOLUTIONS:',
+    `- Domain criterion evidence density: ${domainDensities}`,
+    `- Domain resolution: ${domainResolutions}`,
+    '',
+    'VERIFIED 0/3 TESTED-ABSENT ANTI-PATTERNS:',
+    `- Tested absent (0/3): ${testedAbsentIds.length > 0 ? testedAbsentIds.join(', ') : (phase2.verified_antipattern_absences?.length ? phase2.verified_antipattern_absences.join(' | ') : 'none')}`,
+  ].join('\n');
+};
+
 const compactMetrics = (phase2: Phase2Validation): string => {
   const m = phase2.metrics;
   const categoryScoreLines = Object.entries(phase2.category_scores || {})
@@ -197,7 +234,8 @@ ${(inputs.imageCount ?? 0) > 0
 - ONLY flag CONCRETE FACTUAL CLAIMS. Skip stylistic adjectives ("dangerously misleading"), generic landing-zone principles ("landing zones require a control plane"), and uncontroversial truths.
 - Specifically check: percentages, named tools/companies/teams/products, numerical counts (e.g. "22 anti-patterns"), claims about specific organizational structures, claims about specific named processes.
 - Be skeptical: if a claim is specific enough to be falsifiable but you cannot find it in the inputs, classify as "unsupported".
-- Maximum 15 claims per pass — focus on the most consequential.
+- Do NOT flag authoritative Phase 2 metrics, A-H domain densities/resolutions, sufficiency thresholds, verified 0/3 tested_absent statuses, or the resolution-scoring explanation listed in <accepted_phase_1_and_2_facts> as fabricated or unsupported.
+- Maximum 25 claims per pass — focus on the most consequential.
 - The strategy output below is divided into persona evidence summaries (with [Persona: ...] headers), [Diagnosis], [Planning Decision], and REMEDIATION ROADMAP ACTIONS. For every claim you flag, tag "source_location" as the persona id, "diagnosis", "planning_decision", or "roadmap" based on where it was found.
 - For every claim classified "unsupported", you MUST additionally emit:
   - "failure_type": one of "fabricated_number" (invented %, $, count), "unverifiable_entity" (named tool / company / team / product that is NOT in the source AND NOT in the VERIFIED_TACTICS_DB; legitimate KB-sanctioned references must be classified "supported_by_tactics_db" instead), "unsupported_org_claim" (assertion about org structure or behavior not in source), "out_of_scope" (claim about something the inputs simply do not address), or "other".
@@ -227,6 +265,10 @@ ${(inputs.imageCount ?? 0) > 0
   ]
 }
 </output_format>
+
+<accepted_phase_1_and_2_facts>
+${buildAcceptedPhase1And2Facts(inputs.phase1, inputs.phase2)}
+</accepted_phase_1_and_2_facts>
 
 <phase_2_metrics>
 ${compactMetrics(inputs.phase2)}
@@ -454,7 +496,8 @@ Your job: verify ONLY the evidence summaries and diagnosis. The tactics database
 - If Phase 1/2 marks a criterion unsupported, verification_unresolved, or not_assessed, flag wording that calls the criterion a confirmed weak, partial, missing, or immature control. It is an evidence/verification gap unless separate assessed evidence establishes the deficiency.
 - Use the computed Landing Zone classification. An internal maturity band (e.g. Run) is not the published classification (e.g. Operate).
 - Preserve the exact scope of a verified AP-G3 exemption. A subscription-scoped waiver is not evidence of a hierarchy-wide exclusion. Flag any broader assertion without separately verified scope as BLOCKING_UNSUPPORTED_FACT.
-- Maximum 15 claims per pass — focus on consequential claims.
+- Do NOT flag authoritative Phase 2 numbers, A-H domain densities/resolutions, Assessment Sufficiency thresholds (30% floor, 60% target, <10% silent domain), verified 0/3 tested_absent statuses, or the resolution-scoring explanation ("Unknown evidence is excluded, not scored as zero") listed in <accepted_phase_1_and_2_facts> as fabricated or unsupported.
+- Maximum 25 claims per pass — focus on consequential claims.
 - For every unsupported claim, emit failure_type, severity, and missing_material.
 - For supported claims, emit severity "SUPPORTED", failure_type "not_applicable", and an empty missing_material string.
 - Output JSON ONLY, no prose.
@@ -475,6 +518,10 @@ Your job: verify ONLY the evidence summaries and diagnosis. The tactics database
   ]
 }
 </output_format>
+
+<accepted_phase_1_and_2_facts>
+${buildAcceptedPhase1And2Facts(inputs.phase1, inputs.phase2)}
+</accepted_phase_1_and_2_facts>
 
 <phase_2_metrics>
 ${compactMetrics(inputs.phase2)}
@@ -522,7 +569,8 @@ ROADMAP GROUNDING:
 - Evaluate each required tactic's supplied use and do-not-use conditions. If locked findings establish a do-not-use condition, classify the tactic action as unsupported with severity "WARN_TACTIC_HYGIENE" so it can be recorded as contraindicated rather than forced into the final roadmap.
 - Every claim MUST set "tactic_disposition". For an unsupported roadmap claim with severity "WARN_TACTIC_HYGIENE" that contains a tactic ID, use "contraindicated" only when a supplied Playbook do-not-use condition is established by locked findings; otherwise use "citation_rejected" for a misplaced, mismatched, or unsupported tactic reference. For every other claim use "not_applicable".
 - WHY and WHAT may summarize context and intended change, but they may not invent new current-state claims, unsupported financial impacts, or claim that a gap is fully closed unless LOCKED_FINDINGS provide acceptance criteria proving closure.
-- Maximum 15 claims per pass — focus on consequential grounding errors.
+- Do NOT flag authoritative Phase 2 metrics, A-H domain densities/resolutions, sufficiency thresholds, verified 0/3 tested_absent statuses, or the resolution-scoring explanation listed in <accepted_phase_1_and_2_facts> as fabricated or unsupported.
+- Maximum 25 claims per pass — focus on consequential grounding errors.
 - For every unsupported claim, emit failure_type, severity, and missing_material.
 - For supported claims, emit severity "SUPPORTED", failure_type "not_applicable", and an empty missing_material string.
 - Output JSON ONLY, no prose.
@@ -548,6 +596,10 @@ ROADMAP GROUNDING:
 <locked_findings>
 ${inputs.lockedFindingsText}
 </locked_findings>
+
+<accepted_phase_1_and_2_facts>
+${buildAcceptedPhase1And2Facts(inputs.phase1, inputs.phase2)}
+</accepted_phase_1_and_2_facts>
 
 <phase_2_metrics>
 ${compactMetrics(inputs.phase2)}

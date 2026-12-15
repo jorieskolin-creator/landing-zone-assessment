@@ -179,4 +179,10 @@ assert.match(analysisSource, /highFactCheck\.sanitized_claims = \[/, 'fact-check
 assert.match(analysisSource, /'fact_check',\s*'roadmap',\s*acceptedFactChecks/, 'post-sanitation repair must re-check only the roadmap');
 assert.match(analysisSource, /const summaryStrategy = summary\?\.phase_3_strategy \|\| summary \|\| \{\}/, 'roadmap repair merge must preserve locked summaries when given the full strategy wrapper');
 
+assert.match(summaryPrompt, /<accepted_phase_1_and_2_facts>/);
+assert.match(summaryPrompt, /Unknown evidence is excluded from observed\/corroborated maturity calculations, not scored as zero/);
+assert.match(summaryPrompt, /Maximum 25 claims per pass/);
+assert.match(roadmapPrompt, /<accepted_phase_1_and_2_facts>/);
+assert.match(roadmapPrompt, /Maximum 25 claims per pass/);
+
 console.log('fact-check validation tests passed');

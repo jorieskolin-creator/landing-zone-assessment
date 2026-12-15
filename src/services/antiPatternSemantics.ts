@@ -49,7 +49,7 @@ export const inferAntiPatternAbsenceStatus = (item: Partial<AuditItem> | undefin
   if (count > 0) return 'partially_present';
   if (explicit === 'partially_present' && item.evidence_check_status === 'weak' && item.evidence_quotes?.length) return explicit;
   if (explicit === 'tested_absent' && item.evidence_check_status === 'supported'
-    && item.coverage_reason?.trim()) return explicit;
+    && (item.coverage_reason?.trim() || (item.evidence_quotes?.length ?? 0) > 0)) return explicit;
   return 'unknown_absent';
 };
 

@@ -236,4 +236,23 @@ assert.deepEqual(silentDomainResult.strategyData.phase_3_strategy.remediation_ro
 assert.deepEqual(silentDomainResult.strategyData.phase_3_strategy.planning_decision.safe_to_act_on, []);
 assert.ok(silentDomainResult.warnings.some(warning => /less than 10% verified criterion evidence/.test(warning)));
 
+// ADR-003 required-tactic use_when / contraindicated guard
+const { evaluateRequiredTacticUseWhenGuard } = await import(`file://${join(dir, 'tacticGroundingService.mjs')}`);
+const adr003Triggered = evaluateRequiredTacticUseWhenGuard(
+  {
+    when_to_use: ['Standing production exemptions lack expiry dates'],
+    when_not_to_use: ['Emergency break-glass accounts are explicitly excluded from automatic expiry policy'],
+  },
+  ['Emergency break-glass accounts are explicitly excluded from automatic expiry policy in the locked findings.'],
+);
+assert.equal(adr003Triggered.contraindicated, true, 'ADR-003 guard must detect when_not_to_use contraindication');
+const adr003Safe = evaluateRequiredTacticUseWhenGuard(
+  {
+    when_to_use: ['Standing production exemptions lack expiry dates'],
+    when_not_to_use: ['Emergency break-glass accounts are explicitly excluded from automatic expiry policy'],
+  },
+  ['Production policy exemption has no expiry date and no compensating control.'],
+);
+assert.equal(adr003Safe.contraindicated, false, 'ADR-003 guard must not trigger when locked findings do not match when_not_to_use');
+
 console.log('tactic grounding and selection unit tests passed');

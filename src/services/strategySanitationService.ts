@@ -197,6 +197,163 @@ const preserveRoadmapActionWithoutRejectedTactic = (strategy: any, claim: FactCh
   return changed;
 };
 
+const PERSONA_LOCATIONS = new Set([
+  'ciso_leadership',
+  'platform_owner',
+  'security_owners',
+  'application_delivery',
+]);
+
+const RECONCILE_STOP_WORDS = new Set([
+  'about', 'across', 'after', 'against', 'also', 'always', 'among', 'because', 'before',
+  'being', 'between', 'cannot', 'could', 'current', 'domain', 'during', 'ensure', 'every',
+  'evidence', 'existing', 'finding', 'findings', 'first', 'found', 'from', 'have', 'into',
+  'landing', 'level', 'missing', 'more', 'most', 'must', 'need', 'only', 'other', 'over',
+  'phase', 'platform', 'roadmap', 'same', 'should', 'since', 'some', 'such', 'than', 'that',
+  'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through', 'under',
+  'using', 'very', 'were', 'what', 'when', 'where', 'which', 'while', 'with', 'without',
+  'would', 'zone',
+]);
+
+// Expands single criterion references ([A1], [AP-G3]) and inclusive ranges
+// ([E1-E5], [H1-H5], [A1-5], [AP-B1-AP-B3]) across Landing Zone domains A-H.
+export const expandCriterionReferences = (text: string): string[] => {
+  const results = new Set<string>();
+  const source = String(text || '');
+  const rangeRx = /\[(AP-)?([A-H])([1-5])\s*[-–—]\s*(?:(AP-)?([A-H]))?([1-5])\]/gi;
+  for (const match of source.matchAll(rangeRx)) {
+    const prefix = (match[1] || match[4] || '').toUpperCase();
+    const startDomain = match[2].toUpperCase();
+    const endDomain = (match[5] || startDomain).toUpperCase();
+    const startNum = Number(match[3]);
+    const endNum = Number(match[6]);
+    if (startDomain === endDomain && startNum <= endNum) {
+      for (let n = startNum; n <= endNum; n++) results.add(`${prefix}${startDomain}${n}`);
+    }
+  }
+  const singleRx = /\b(AP-)?([A-H])([1-5])\b/g;
+  for (const match of source.matchAll(singleRx)) {
+    results.add(`${match[1] || ''}${match[2]}${match[3]}`);
+  }
+  return Array.from(results);
+};
+
+const splitSentences = (text: string): string[] =>
+  String(text || '')
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map(part => part.trim())
+    .filter(Boolean);
+
+const premiseTokens = (text: string): Set<string> => new Set(
+  String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter(token => token.length >= 4 && !RECONCILE_STOP_WORDS.has(token))
+);
+
+const premiseOverlap = (target: string, premise: { text: string; tokens: Set<string> }): { matches: boolean } => {
+  const targetNorm = compact(target).toLowerCase();
+  const premiseNorm = compact(premise.text).toLowerCase();
+  if (!targetNorm || !premiseNorm) return { matches: false };
+  if (premiseNorm.length >= 16 && (targetNorm.includes(premiseNorm) || premiseNorm.includes(targetNorm))) {
+    return { matches: true };
+  }
+  if (premise.tokens.size < 4) return { matches: false };
+  const targetTokens = premiseTokens(target);
+  if (targetTokens.size < 4) return { matches: false };
+  let shared = 0;
+  for (const token of premise.tokens) {
+    if (targetTokens.has(token)) shared++;
+  }
+  const ratio = shared / Math.min(premise.tokens.size, targetTokens.size);
+  return { matches: shared >= 4 && ratio >= 0.72 };
+};
+
+// Surgical per-premise planning reconciliation:
+// - Never pools multi-sentence paragraphs into a single global token bag.
+// - Never seeds planning taint from persona summaries, assumptions, or
+//   WARN_TACTIC_HYGIENE rewrites.
+// - Filters phase why/what sentence-by-sentence so sibling grounded content
+//   and unaffected phases survive intact.
+export const reconcilePlanning = (
+  strategyData: any,
+  sanitizedClaims: StrategySanitationItem[],
+  protectedActions: ReadonlySet<string> = new Set(),
+): { strategyData: any; removed_count: number } => {
+  const data = clone(strategyData);
+  const strategy = data?.phase_3_strategy;
+  if (!strategy || !Array.isArray(sanitizedClaims) || sanitizedClaims.length === 0) {
+    return { strategyData: data, removed_count: 0 };
+  }
+
+  const premises: Array<{ text: string; tokens: Set<string>; criteria: Set<string> }> = [];
+  for (const item of sanitizedClaims) {
+    if (!item || item.action === 'rewritten') continue;
+    if (item.severity === 'WARN_TACTIC_HYGIENE' || item.severity === 'WARN_MISCLASSIFIED_BUT_REAL') continue;
+    if (!item.source_location || PERSONA_LOCATIONS.has(item.source_location)) continue;
+    if (!['diagnosis', 'planning_decision', 'roadmap'].includes(item.source_location)) continue;
+    if (/\bassumption\b/i.test(item.rationale || '')) continue;
+    for (const sentence of splitSentences(item.claim)) {
+      const tokens = premiseTokens(sentence);
+      if (tokens.size < 3 && compact(sentence).length < 16) continue;
+      premises.push({
+        text: sentence,
+        tokens,
+        criteria: new Set(expandCriterionReferences(sentence)),
+      });
+    }
+  }
+
+  if (premises.length === 0) return { strategyData: data, removed_count: 0 };
+
+  let removedCount = 0;
+  const matchesAnyPremise = (text: string): boolean => {
+    const normalized = compact(text);
+    if (!normalized) return false;
+    return premises.some(premise => premiseOverlap(normalized, premise).matches);
+  };
+
+  if (Array.isArray(strategy.remediation_roadmap)) {
+    for (const phase of strategy.remediation_roadmap) {
+      if (typeof phase?.why === 'string' && phase.why.trim()) {
+        const keptWhy = splitSentences(phase.why).filter(sentence => {
+          if (matchesAnyPremise(sentence)) {
+            removedCount++;
+            return false;
+          }
+          return true;
+        });
+        if (keptWhy.length > 0) phase.why = keptWhy.join(' ');
+      }
+      if (typeof phase?.what === 'string' && phase.what.trim()) {
+        const keptWhat = splitSentences(phase.what).filter(sentence => {
+          if (matchesAnyPremise(sentence)) {
+            removedCount++;
+            return false;
+          }
+          return true;
+        });
+        if (keptWhat.length > 0) phase.what = keptWhat.join(' ');
+      }
+      if (Array.isArray(phase?.actions)) {
+        phase.actions = phase.actions.filter((rawAction: unknown) => {
+          const actionText = compact(String(rawAction || ''));
+          if (!actionText) return false;
+          if (protectedActions.has(actionText)) return true;
+          if (matchesAnyPremise(actionText)) {
+            removedCount++;
+            return false;
+          }
+          return true;
+        });
+      }
+    }
+  }
+
+  return { strategyData: data, removed_count: removedCount };
+};
+
 export const sanitizeStrategyAfterFactCheck = (
   strategyData: any,
   factCheck: FactCheckResult,
@@ -208,6 +365,7 @@ export const sanitizeStrategyAfterFactCheck = (
   let data = clone(strategyData);
   const remaining: FactCheckClaim[] = [];
   const sanitized: StrategySanitationItem[] = [];
+  const protectedRewrittenActions = new Set<string>();
 
   for (const claim of factCheck.unsupported_claims) {
     if (!isBlockingUnsupportedClaim(claim)) {
@@ -215,10 +373,21 @@ export const sanitizeStrategyAfterFactCheck = (
         if (
           claim.source_location === 'roadmap'
           && claim.severity === 'WARN_TACTIC_HYGIENE'
-          && preserveRoadmapActionWithoutRejectedTactic(data, claim)
         ) {
-          sanitized.push(makeItem(claim, 'rewritten'));
-          continue;
+          const beforeActions = new Set<string>(
+            (data.phase_3_strategy?.remediation_roadmap || [])
+              .flatMap((phase: any) => Array.isArray(phase?.actions) ? phase.actions.map((a: unknown) => compact(String(a || ''))) : [])
+          );
+          if (preserveRoadmapActionWithoutRejectedTactic(data, claim)) {
+            for (const phase of data.phase_3_strategy?.remediation_roadmap || []) {
+              for (const action of phase?.actions || []) {
+                const text = compact(String(action || ''));
+                if (text && !beforeActions.has(text)) protectedRewrittenActions.add(text);
+              }
+            }
+            sanitized.push(makeItem(claim, 'rewritten'));
+            continue;
+          }
         }
         if (claim.source_location === 'roadmap' && removeRoadmapAction(data, claim)) {
           sanitized.push(makeItem(claim, 'quarantined'));
@@ -264,6 +433,9 @@ export const sanitizeStrategyAfterFactCheck = (
 
     remaining.push(claim);
   }
+
+  const reconciled = reconcilePlanning(data, sanitized, protectedRewrittenActions);
+  data = reconciled.strategyData;
 
   return {
     strategyData: data,

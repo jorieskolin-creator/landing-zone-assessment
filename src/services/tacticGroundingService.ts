@@ -34,6 +34,7 @@ export interface TacticSelectionCandidate {
 export interface TacticSelectionPlan {
   required: TacticSelectionCandidate[];
   optional: TacticSelectionCandidate[];
+  contraindicated?: Array<{ tactic_id: string; activated_by: string[]; reason: string }>;
   active_criteria: string[];
   active_categories: string[];
 }
@@ -120,6 +121,51 @@ const candidateFor = (
   risks_and_controls: entry.risks_and_controls,
 });
 
+// ADR-003 required-tactic use_when / contraindicated guard:
+// Evaluates whether locked criterion findings explicitly trigger a Playbook
+// when_not_to_use contraindication (so required tactics do not deadlock when
+// the customer's verified findings contradict the tactic's applicability).
+const ADR003_STOP_WORDS = new Set([
+  'about', 'already', 'before', 'between', 'cannot', 'could', 'current', 'domain',
+  'during', 'evidence', 'existing', 'finding', 'findings', 'from', 'have', 'into',
+  'landing', 'missing', 'more', 'most', 'must', 'need', 'only', 'other', 'over',
+  'platform', 'should', 'since', 'some', 'such', 'than', 'that', 'their', 'them',
+  'then', 'there', 'these', 'they', 'this', 'those', 'through', 'under', 'using',
+  'very', 'were', 'what', 'when', 'where', 'which', 'while', 'with', 'without',
+  'would', 'zone',
+]);
+
+const extractSignificantTerms = (value: string): string[] =>
+  String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter(token => token.length >= 4 && !ADR003_STOP_WORDS.has(token));
+
+export const evaluateRequiredTacticUseWhenGuard = (
+  entry: Pick<TacticActivityPlaybookEntry, 'when_to_use' | 'when_not_to_use'>,
+  activatedFindingTexts: string[],
+): { contraindicated: boolean; reason?: string } => {
+  const corpus = activatedFindingTexts.join(' ').toLowerCase();
+  if (!corpus.trim()) return { contraindicated: false };
+  for (const rawRule of entry.when_not_to_use || []) {
+    const rule = String(rawRule || '').trim();
+    if (!rule || /^no verified finding$/i.test(rule)) continue;
+    const lowerRule = rule.toLowerCase();
+    if (lowerRule.length >= 16 && corpus.includes(lowerRule)) {
+      return { contraindicated: true, reason: `ADR-003 contraindication matched: ${rule}` };
+    }
+    const ruleTokens = Array.from(new Set(extractSignificantTerms(rule)));
+    if (ruleTokens.length >= 4) {
+      const matched = ruleTokens.filter(token => corpus.includes(token)).length;
+      if (matched / ruleTokens.length >= 0.8) {
+        return { contraindicated: true, reason: `ADR-003 contraindication matched: ${rule}` };
+      }
+    }
+  }
+  return { contraindicated: false };
+};
+
 export const buildTacticSelectionPlan = (
   auditLogs: Phase1AuditLogs,
   silentDomains: string[] = []
@@ -131,13 +177,28 @@ export const buildTacticSelectionPlan = (
   const activeCriterionSet = new Set(activeCriteria);
   const activeCategories = new Set(activeCriteria.map(criterion => criterion.replace(/^AP-/, '').charAt(0)));
 
+  const contraindicated: Array<{ tactic_id: string; activated_by: string[]; reason: string }> = [];
   const required = LZ_TACTIC_ACTIVITY_PLAYBOOK.flatMap(entry => {
     const activatedBy = entry.antipattern_bindings
       .filter(binding => binding.mandatory_when_activated === true && activeCriterionSet.has(binding.criterion_id))
       .map(binding => binding.criterion_id);
-    return activatedBy.length > 0 ? [candidateFor(entry, activatedBy)] : [];
+    if (activatedBy.length === 0) return [];
+    const findingTexts = activatedBy.map(id => findingByCriterion.get(id) || '').filter(Boolean);
+    const guard = evaluateRequiredTacticUseWhenGuard(entry, findingTexts);
+    if (guard.contraindicated) {
+      contraindicated.push({
+        tactic_id: entry.tactic_id,
+        activated_by: activatedBy,
+        reason: guard.reason || 'ADR-003 when_not_to_use contraindication established by locked findings.',
+      });
+      return [];
+    }
+    return [candidateFor(entry, activatedBy)];
   });
-  const requiredIds = new Set(required.map(candidate => candidate.tactic_id));
+  const requiredIds = new Set([
+    ...required.map(candidate => candidate.tactic_id),
+    ...contraindicated.map(item => item.tactic_id),
+  ]);
   const optional = LZ_TACTIC_ACTIVITY_PLAYBOOK.flatMap(entry => {
     if (requiredIds.has(entry.tactic_id)) return [];
     const activatedBy = [...entry.maturity_bindings, ...entry.antipattern_bindings]
@@ -150,6 +211,7 @@ export const buildTacticSelectionPlan = (
   return {
     required,
     optional,
+    ...(contraindicated.length > 0 ? { contraindicated } : {}),
     active_criteria: activeCriteria,
     active_categories: Array.from(activeCategories).sort(),
   };
