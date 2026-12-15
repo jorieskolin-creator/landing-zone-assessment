@@ -111,4 +111,17 @@ assert.throws(() => buildSourceRegistry([{schema_version:'source_record_v1',sour
 assert.throws(() => buildSourceRegistry([{schema_version:'source_record_v1',source_id:'table-invalid',source_name:'invalid.csv',kind:'csv',text:'table',structured_table:{schema_version:'structured_table_v0',headers:['owner'],rows:[],total_row_count:0,truncated:false}}]), error => error?.code === 'INVALID_STRUCTURED_TABLE' && error.message === 'INVALID_STRUCTURED_TABLE', 'unknown structured-table schemas must fail closed with a safe operational code');
 assert.throws(() => buildSourceRegistry([{schema_version:'source_record_v1',source_id:'table-inconsistent',source_name:'inconsistent.csv',kind:'csv',text:'table',structured_table:{schema_version:'structured_table_v1',headers:['owner'],rows:[['a']],total_row_count:2,truncated:false}}]), /INVALID_STRUCTURED_TABLE/, 'omitted rows must require an explicit truncation marker');
 
+// Generic gap words alone ("missing", "manual", "planned") must not admit chunks into unrelated silent domains.
+const genericGapRegistry = buildSourceRegistry([{
+  schema_version: 'source_record_v1',
+  source_id: 'src-gap-only',
+  source_name: 'notes.txt',
+  kind: 'text',
+  text: 'Quarterly memo: manual review is planned and several notes are missing or unknown.',
+}]);
+const genericGapPackets = buildDomainPackets(genericGapRegistry);
+for (const domain of Object.keys(genericGapPackets)) {
+  assert.equal(genericGapPackets[domain].included_chunk_count, 0, `generic gap wording without domain corroboration must not enter domain ${domain}`);
+}
+
 console.log('source registry packetizer tests passed');

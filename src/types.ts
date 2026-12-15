@@ -1677,7 +1677,7 @@ export interface RequiredTacticDisposition {
 }
 
 export interface FactCheckResult {
-  skipped_reason?: 'REQUIRED_EVIDENCE_CHECK_FAILED' | 'EVIDENCE_DENSITY_BELOW_FLOOR';
+  skipped_reason?: 'REQUIRED_EVIDENCE_CHECK_FAILED' | 'EVIDENCE_DENSITY_BELOW_FLOOR' | 'ASSESSMENT_SUFFICIENCY_BLOCK';
   attempts: number;
   total_claims: number;
   supported_count: number;

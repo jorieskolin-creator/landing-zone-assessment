@@ -867,10 +867,17 @@ const structuredTableRows = (table: NonNullable<SourceRecord['structured_table']
 export const rankedDomainCandidates = (registry: SourceRegistry, domainId: string) => registry.chunks
     .filter(chunk => !exclusivelyOutOfScopeProviders(chunk.providers_detected, chunk.out_of_locked_scope_providers))
     .map(chunk => ({ chunk, tier: tierForDomain(chunk, domainId), score: scoreForDomain(chunk, domainId) }))
-    .filter(item => item.tier === 'high' || item.tier === 'medium' || hasGapOrContradictionSignal(item.chunk))
+    // Require verified domain corroboration (high/medium domain signal) before
+    // admitting a chunk into a domain packet. Generic gap/contradiction words
+    // never pull unrelated chunks into silent design areas.
+    .filter(item => item.tier === 'high' || item.tier === 'medium')
     .sort((a, b) => {
       const tierWeight = (tier: SourceRelevanceTier) => tier === 'high' ? 3 : tier === 'medium' ? 2 : tier === 'unknown' ? 1 : 0;
-      return tierWeight(b.tier) - tierWeight(a.tier) || b.score - a.score || a.chunk.chunk_id.localeCompare(b.chunk.chunk_id);
+      const gapBoostA = hasGapOrContradictionSignal(a.chunk) ? 1 : 0;
+      const gapBoostB = hasGapOrContradictionSignal(b.chunk) ? 1 : 0;
+      return tierWeight(b.tier) - tierWeight(a.tier)
+        || (b.score + gapBoostB) - (a.score + gapBoostA)
+        || a.chunk.chunk_id.localeCompare(b.chunk.chunk_id);
     });
 
 const assembleDomainPacket = (
