@@ -275,36 +275,66 @@ const SHADOW_PACKET_LIMIT = 45_000;
 
 const STAGE_SECTION_KEYS: Record<KnowledgePacketStage, string[]> = {
   forensic_audit: [
-    'canonical_definition', 'primary_assessment_questions', 'state_interpretation',
+    'purpose', 'canonical_definition', 'primary_assessment_questions', 'state_interpretation',
     'detailed_interpretation', 'evidence_requirements', 'strong_evidence_examples',
     'moderate_evidence_examples', 'weak_evidence_examples', 'contradictory_evidence_examples',
     'accepted_evidence_types', 'provider_mapping', 'focus_normalized_interpretation',
     'false_positive_guards', 'validation_questions', 'detection_heuristics',
     'operational_indicators', 'prohibited_inference_rules', 'scoring_guidance'
   ],
+  targeted_rescan: [
+    'purpose', 'canonical_definition', 'primary_assessment_questions', 'state_interpretation',
+    'detailed_interpretation', 'evidence_requirements', 'strong_evidence_examples',
+    'moderate_evidence_examples', 'weak_evidence_examples', 'contradictory_evidence_examples',
+    'accepted_evidence_types', 'provider_mapping', 'false_positive_guards',
+    'validation_questions', 'detection_heuristics', 'operational_indicators',
+    'prohibited_inference_rules', 'scoring_guidance'
+  ],
   evidence_check: [
-    'canonical_definition', 'state_interpretation', 'evidence_requirements',
-    'strong_evidence_examples', 'moderate_evidence_examples', 'weak_evidence_examples',
-    'contradictory_evidence_examples', 'accepted_evidence_types', 'false_positive_guards',
-    'validation_questions', 'detection_heuristics', 'prohibited_inference_rules', 'scoring_guidance'
+    'canonical_definition', 'primary_assessment_questions', 'state_interpretation',
+    'evidence_requirements', 'accepted_evidence_types', 'strong_evidence_examples',
+    'moderate_evidence_examples', 'weak_evidence_examples', 'contradictory_evidence_examples',
+    'false_positive_guards', 'validation_questions', 'prohibited_inference_rules', 'scoring_guidance'
   ],
   synthesis: [
-    'canonical_definition', 'state_interpretation', 'evidence_requirements',
-    'contradictory_evidence_examples', 'false_positive_guards', 'prohibited_inference_rules',
-    'scoring_guidance', 'risk_notes'
+    'canonical_definition', 'related_capabilities', 'remediation_tactic_notes',
+    'risk_notes', 'false_positive_guards', 'prohibited_inference_rules'
   ],
   roadmap_synthesis: [
-    'canonical_definition', 'related_capabilities', 'risk_notes',
-    'remediation_tactic_notes', 'prohibited_inference_rules'
+    'canonical_definition', 'related_capabilities', 'remediation_tactic_notes',
+    'risk_notes', 'false_positive_guards', 'prohibited_inference_rules'
+  ],
+  fact_check: [
+    'canonical_definition', 'related_capabilities', 'remediation_tactic_notes',
+    'risk_notes', 'false_positive_guards', 'prohibited_inference_rules'
   ]
 };
 
 const REQUIRED_STAGE_SECTIONS: Record<KnowledgePacketStage, string[]> = {
   forensic_audit: ['canonical_definition', 'evidence_requirements', 'false_positive_guards', 'validation_questions', 'scoring_guidance'],
+  targeted_rescan: ['canonical_definition', 'evidence_requirements', 'false_positive_guards', 'validation_questions', 'scoring_guidance'],
   evidence_check: ['canonical_definition', 'evidence_requirements', 'false_positive_guards', 'validation_questions'],
-  synthesis: ['canonical_definition', 'evidence_requirements', 'false_positive_guards'],
-  roadmap_synthesis: ['canonical_definition', 'risk_notes', 'remediation_tactic_notes']
+  synthesis: ['canonical_definition', 'false_positive_guards'],
+  roadmap_synthesis: ['canonical_definition', 'risk_notes', 'remediation_tactic_notes'],
+  fact_check: ['canonical_definition', 'false_positive_guards']
 };
+
+export const sanitizeKbRubricText = (value: string): string => String(value || '')
+  .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----/gi, '[EXAMPLE_PRIVATE_KEY]')
+  .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, '[EXAMPLE_ACCESS_KEY]')
+  .replace(/\bgh[pousr]_[A-Z0-9]{20,}\b/gi, '[EXAMPLE_TOKEN]')
+  .replace(/\bsk-[A-Z0-9_-]{16,}\b/gi, '[EXAMPLE_TOKEN]')
+  .replace(/\bBearer\s+[A-Z0-9._~+\/-]{8,}/gi, '[EXAMPLE_BEARER_TOKEN]')
+  .replace(/\b(?:password|passwd|secret|api[_ -]?key|access[_ -]?token|auth[_ -]?token)\s*[:=]\s*\S+/gi, '[EXAMPLE_CREDENTIAL]')
+  .replace(/\b(?:negotiated\s+(?:discount\s+)?rates?|discount\s+rate|contract\s+value|edp\s+pricing)\b[^\n]{0,48}(?:[$€£]\s?\d[\d,.]*|\d+(?:\.\d+)?\s*%)/gi, '[EXAMPLE_COMMERCIAL_TERM]')
+  .replace(/\b(?:billing\s+account|invoice(?:\s+(?:number|no\.?|id))?)\b\s*(?:number|no\.?|id)?\s*[:#=-]\s*(?!src-\d{3}(?:\b|-))(?=[A-Z0-9_-]*\d)[A-Z0-9][A-Z0-9_-]{4,}/gi, '[EXAMPLE_ACCOUNT_REF]')
+  .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[EXAMPLE_SSN]')
+  .replace(/\bpassport(?:\s+(?:number|no\.?|id))?\s*[:#=-]\s*[A-Z0-9][A-Z0-9_-]{5,}/gi, '[EXAMPLE_ID]')
+  .replace(/\b(?:bank|credit\s+card|routing)\s+(?:account\s+)?(?:number|no\.?|id)\s*[:#=-]\s*[A-Z0-9][A-Z0-9 _-]{5,}/gi, '[EXAMPLE_ID]')
+  .replace(/\b(?:home|residential)\s+address\s*[:#=-]\s*[^\n]{5,160}/gi, '[EXAMPLE_ADDRESS]')
+  .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EXAMPLE_EMAIL]')
+  .replace(/(?<![\w.-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])\d{3}[ .-]\d{4}(?![\w.-])/g, '[EXAMPLE_PHONE]')
+  .replace(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, '[EXAMPLE_IP]');
 
 const sectionSatisfied = (sections: Record<string, string>, key: string): boolean => {
   if (sections[key]?.trim()) return true;
@@ -326,7 +356,10 @@ const shadowHash = (value: string): string => {
   return `fnv1a_${(hash >>> 0).toString(16).padStart(8, '0')}`;
 };
 
-const stageForLabel = (label?: string): KnowledgePacketStage => {
+const stageForLabel = (label?: string, stage?: KnowledgePacketStage): KnowledgePacketStage => {
+  if (stage) return stage;
+  if (label?.includes('fact_check')) return 'fact_check';
+  if (label?.includes('rescan')) return 'targeted_rescan';
   if (label?.includes('evidence')) return 'evidence_check';
   if (label?.includes('roadmap') || label?.includes('strategy')) return 'roadmap_synthesis';
   if (label?.includes('synthesis')) return 'synthesis';
@@ -463,30 +496,46 @@ export const buildShadowKnowledgePacket = (
   };
 };
 
-const formatKbDoc = (doc: RemoteKnowledgeBaseDocument, maxChars: number): string => {
+const formatKbDoc = (doc: RemoteKnowledgeBaseDocument, stage: KnowledgePacketStage, maxChars?: number): string => {
   const allowed = doc.allowed_uses?.length ? doc.allowed_uses.join(', ') : 'rubric_context';
   const forbidden = doc.forbidden_uses?.length ? doc.forbidden_uses.join(', ') : 'customer_current_state_claim, source_evidence_quote';
   const categories = doc.evidence_categories?.length ? doc.evidence_categories.join(', ') : '(not declared)';
+  const sections = doc.sections || {};
+  const sectionBlocks: string[] = [];
+  for (const key of STAGE_SECTION_KEYS[stage] || STAGE_SECTION_KEYS.forensic_audit) {
+    const raw = sections[key];
+    if (!raw || !raw.trim()) continue;
+    const sanitized = sanitizeKbRubricText(raw).trim();
+    if (!sanitized) continue;
+    sectionBlocks.push(`[KB_SECTION name="${key}"]\n${sanitized}\n[/KB_SECTION]`);
+  }
+  const referenceContent = sectionBlocks.length > 0
+    ? sectionBlocks.join('\n\n')
+    : sanitizeKbRubricText(normalizeKbText(doc.body_excerpt || '', maxChars ?? Number.POSITIVE_INFINITY));
   return [
-    `[${doc.stream.toUpperCase()} ${doc.criterion_id}] ${doc.title}`,
+    `[${doc.stream.toUpperCase()} ${doc.criterion_id}] ${sanitizeKbRubricText(doc.title)}`,
     `Domain: ${doc.domain_id} ${doc.domain_name}`,
     `Capability: ${doc.capability_id}`,
     `Evidence categories: ${categories}`,
     `Allowed uses: ${allowed}`,
     `Forbidden uses: ${forbidden}`,
-    'Reference content:',
-    normalizeKbText(doc.body_excerpt || '', maxChars),
+    `Reference content (stage=${stage}):`,
+    referenceContent,
   ].join('\n');
 };
 
 const formatRemoteKbContext = (
   index: RemoteKnowledgeBaseIndex,
-  options: { batchId?: string; maxDocChars?: number; label?: string } = {}
+  options: { batchId?: string; stage?: KnowledgePacketStage; criterionIds?: string[]; maxDocChars?: number; label?: string } = {}
 ): string => {
   const batchId = options.batchId;
-  const maxDocChars = options.maxDocChars ?? (batchId ? 1400 : 650);
+  const stage = stageForLabel(options.label, options.stage);
+  const criterionFilter = options.criterionIds?.length
+    ? new Set(options.criterionIds.map(id => String(id || '').trim().toUpperCase()))
+    : null;
   const documents = (index.documents || [])
-    .filter(doc => !batchId || doc.domain_id === batchId)
+    .filter(doc => (!batchId || doc.domain_id === batchId)
+      && (!criterionFilter || criterionFilter.has(String(doc.criterion_id || '').trim().toUpperCase())))
     .sort((a, b) => `${a.stream}.${a.criterion_id}`.localeCompare(`${b.stream}.${b.criterion_id}`));
 
   if (documents.length === 0 || !knowledgeDocumentsAreUsable(index)) {
@@ -496,8 +545,8 @@ Remote Landing Zone Knowledge Base unavailable or empty (${reason}). ${landingZo
 </REFERENCE_KNOWLEDGE_BASE>`;
   }
 
-  const scope = batchId ? `Batch ${batchId}` : 'All domains';
-  return `<REFERENCE_KNOWLEDGE_BASE status="${index.status.source}" scope="${scope}" usage="rubric_reference_only_not_customer_evidence" kb_pack_version="${index.status.kb_pack_version || LANDING_ZONE_PACK.knowledgeBase.version}" kb_content_status="${index.status.kb_content_status || LANDING_ZONE_PACK.knowledgeBase.status}">
+  const scope = batchId ? `Batch ${batchId}` : (criterionFilter ? `Active criteria (${documents.length})` : 'All domains');
+  return `<REFERENCE_KNOWLEDGE_BASE status="${index.status.source}" scope="${scope}" stage="${stage}" usage="rubric_reference_only_not_customer_evidence" kb_pack_version="${index.status.kb_pack_version || LANDING_ZONE_PACK.knowledgeBase.version}" kb_content_status="${index.status.kb_content_status || LANDING_ZONE_PACK.knowledgeBase.status}">
 Landing Zone Knowledge Base loaded: ${index.status.document_count} document(s), ${index.status.failure_count} parse/validation issue(s).
 
 BOUNDARIES:
@@ -506,7 +555,7 @@ BOUNDARIES:
 - Never copy KB text into source_evidence_quote.
 - Evidence summaries and diagnosis must remain grounded in uploaded source material, Phase 1 evidence quotes, and Phase 2 metrics.
 
-${documents.map(doc => formatKbDoc(doc, maxDocChars)).join('\n\n---\n\n')}
+${documents.map(doc => formatKbDoc(doc, stage, options.maxDocChars)).join('\n\n---\n\n')}
 </REFERENCE_KNOWLEDGE_BASE>`;
 };
 
@@ -555,11 +604,12 @@ export const knowledgeBaseService = {
     return remoteKbIndexPromise;
   },
 
-  async fetchReferenceKnowledgeBaseContext(options: { batchId?: string; maxDocChars?: number; label?: string } = {}): Promise<string> {
+  async fetchReferenceKnowledgeBaseContext(options: { batchId?: string; stage?: KnowledgePacketStage; criterionIds?: string[]; maxDocChars?: number; label?: string } = {}): Promise<string> {
     const index = await this.fetchReferenceKnowledgeBaseIndex();
+    const resolvedStage = stageForLabel(options.label, options.stage);
     const shadowPacket = buildShadowKnowledgePacket(index, {
       batchId: options.batchId,
-      stage: stageForLabel(options.label)
+      stage: resolvedStage
     });
     const shadowKey = `${options.batchId || 'all'}:${shadowPacket.stage}`;
     index.status.shadow_packets = {

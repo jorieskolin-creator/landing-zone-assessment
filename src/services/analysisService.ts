@@ -859,10 +859,31 @@ export const analyzeDocument = async (
 
     emitProgress({ stage: 'synthesis', status: 'in_progress' });
     const tacticsContext = await tacticsPromise;
+    const extractBracketCriterionIds = (entries: string[]): string[] =>
+      entries
+        .map(entry => String(entry || '').match(/^\s*\[((?:AP-)?[A-Z]+\d+)\]/i)?.[1]?.toUpperCase())
+        .filter((id): id is string => Boolean(id));
+    const activeCriterionIds = Array.from(new Set([
+      ...extractBracketCriterionIds(validationData.maturity_gaps),
+      ...extractBracketCriterionIds(validationData.antipattern_findings),
+      ...Object.entries(auditLogs.maturity)
+        .filter(([, item]: [string, any]) => item?.assessment_status === 'assessed' || (item?.count ?? 0) > 0)
+        .map(([id]) => id),
+      ...Object.entries(auditLogs.antipattern)
+        .filter(([, item]: [string, any]) => item?.assessment_status === 'assessed' || (item?.count ?? 0) > 0)
+        .map(([id]) => id),
+    ]));
     const referenceKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
-      maxDocChars: 650,
+      stage: 'roadmap_synthesis',
+      criterionIds: activeCriterionIds.length > 0 ? activeCriterionIds : undefined,
       label: 'phase3_strategy',
     });
+    const rawFactCheckKbContext = await knowledgeBaseService.fetchReferenceKnowledgeBaseContext({
+      stage: 'fact_check',
+      criterionIds: activeCriterionIds.length > 0 ? activeCriterionIds : undefined,
+      label: 'fact_check',
+    });
+    const factCheckKbContext = rawFactCheckKbContext.includes('status="unavailable"') ? undefined : rawFactCheckKbContext;
 
     const definitionsContext = JSON.stringify(BATCH_DEFINITIONS, null, 2);
     const taxonomyContext = JSON.stringify(LZ_TAXONOMY_REGISTRY, null, 2);
@@ -1154,6 +1175,7 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
             phase1: auditLogs,
             phase2: validationData,
             imageCount: images.length,
+            referenceKbContext: factCheckKbContext,
           });
           const summaryStarted = Date.now();
           const summaryResp = await runStage(stage, {
@@ -1186,6 +1208,7 @@ ${Object.entries(validationData.category_scores).map(([cat, score]) => unresolve
             imageCount: images.length,
             tactics: LZ_TACTICS_LOCAL,
             tacticActivityPlaybook: LZ_TACTIC_ACTIVITY_PLAYBOOK,
+            referenceKbContext: factCheckKbContext,
           });
           const roadmapStarted = Date.now();
           const roadmapResp = await runStage(stage, {

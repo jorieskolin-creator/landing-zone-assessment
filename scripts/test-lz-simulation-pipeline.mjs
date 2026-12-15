@@ -157,6 +157,7 @@ globalThis.lzSimulationRouting = {
   sha256Hex: async text => sha256(text),
   StageExecutionError: SimulatedStageExecutionError,
   isUncertainProviderAttempt: error => error?.code === 'OUTCOME_UNKNOWN',
+  isNonRetryableGovernanceError: error => ['RESIDUAL_CLASSIFICATION_REJECTED', 'SECRET_MATERIAL_REJECTED', 'STAGE_PACKET_REJECTED'].includes(error?.code),
   runStage: async (stage, request, context) => {
     stages.push(stage);
     const domain = domainFor(request.userText);
@@ -191,7 +192,7 @@ const server = await createServer({
     enforce: 'pre',
     resolveId: id => /(?:^|\/)modelRouter(?:\.ts)?$/.test(id) ? virtualRouter : undefined,
     load: id => id === virtualRouter ? `
-      export const { getModelRoutingConfig, serverLog, runStage, sha256Hex, StageExecutionError, isUncertainProviderAttempt } = globalThis.lzSimulationRouting;
+      export const { getModelRoutingConfig, serverLog, runStage, sha256Hex, StageExecutionError, isUncertainProviderAttempt, isNonRetryableGovernanceError } = globalThis.lzSimulationRouting;
       export class StageExhaustedError extends Error {}
     ` : undefined,
   }],
