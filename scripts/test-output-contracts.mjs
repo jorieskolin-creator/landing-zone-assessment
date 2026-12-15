@@ -97,12 +97,18 @@ assert.throws(
   () => validateOutputContractText(OUTPUT_CONTRACT_IDS.summaryFactCheck, JSON.stringify({ claims: [] })),
   /INVALID_OUTPUT_CONTRACT/,
 );
+assert.doesNotThrow(
+  () => validateOutputContractText(OUTPUT_CONTRACT_IDS.summaryFactCheck, JSON.stringify({
+    claims: Array.from({ length: 25 }, () => factCheck.claims[0]),
+  })),
+  'the worker accepts up to 25 fact-check claims',
+);
 assert.throws(
   () => validateOutputContractText(OUTPUT_CONTRACT_IDS.summaryFactCheck, JSON.stringify({
-    claims: Array.from({ length: 16 }, () => factCheck.claims[0]),
+    claims: Array.from({ length: 26 }, () => factCheck.claims[0]),
   })),
   /INVALID_OUTPUT_CONTRACT/,
-  'the worker still rejects more than 15 fact-check claims',
+  'the worker still rejects more than 25 fact-check claims',
 );
 const googleFactCheck = structuredOutputForPacket({
   stage: 'fact_check',
@@ -111,7 +117,7 @@ const googleFactCheck = structuredOutputForPacket({
 });
 assert.equal(googleFactCheck.schema.properties.claims.maxItems, undefined);
 assert.equal(googleFactCheck.schema.properties.claims.minItems, 1);
-assert.equal(getOutputContract(OUTPUT_CONTRACT_IDS.summaryFactCheck).schema.properties.claims.maxItems, 15);
+assert.equal(getOutputContract(OUTPUT_CONTRACT_IDS.summaryFactCheck).schema.properties.claims.maxItems, 25);
 const googleEvidenceCheck = structuredOutputForPacket({
   stage: 'evidence_check',
   provider: 'google',

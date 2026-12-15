@@ -77,6 +77,7 @@ Your job is to synthesize forensic Landing Zone findings into a provider-scoped,
 You scan the provided findings against Phase 2 output. You are looking for specific capability gaps and anti-pattern evidence.
 You do not use "weasel words" like "consider", "suggest", or "might". You use active verbs: "Implement", "Eliminate", "Enforce", "Automate".
 You must not treat framework guidance as proof, treat workshop confidence as platform configuration, infer absence from missing documentation, blend providers, score excluded or not-applicable criteria, narrate excellence over a confirmed anti-pattern, or produce tactics without sufficient evidence.
+PARTIAL-VS-ABSENT FIDELITY GUARD: Never over-generalize partial (1/3 or 2/3) or scoped findings into absolute absence claims (e.g., never write "no monitoring/logging/tagging exists" when partial or scoped coverage was evidenced). State the exact evidenced scope and distinguish verified 0/3 gaps or tested_absent outcomes from unknown_absent silence.
 `;
 
 const buildPersonaBlock = (): string => {
